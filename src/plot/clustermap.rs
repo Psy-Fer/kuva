@@ -349,6 +349,11 @@ impl DiscreteColorMap {
 /// let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
 /// std::fs::write("clustermap.svg", svg).unwrap();
 /// ```
+/// Most rows or columns a [`Clustermap`] clusters. UPGMA clustering takes
+/// time growing with the cube of the count and memory with its square (about
+/// 130 MB at the limit); past it that axis is left in data order.
+pub const MAX_CLUSTER_LEAVES: usize = 2_000;
+
 #[derive(Clone)]
 pub struct Clustermap {
     /// Rows × columns grid of values. All rows must have the same length.
@@ -488,12 +493,19 @@ impl Clustermap {
     }
 
     /// Enable or disable row clustering (default `true`).
+    ///
+    /// Clustering takes time growing with the cube of the number of rows, so
+    /// only up to [`MAX_CLUSTER_LEAVES`] rows are clustered. With more, rows
+    /// keep their data order with no dendrogram, and rendering adds a
+    /// `clustermap.not_clustered` warning. A tree given with `with_row_tree`
+    /// is always used.
     pub fn with_cluster_rows(mut self, v: bool) -> Self {
         self.cluster_rows = v;
         self
     }
 
-    /// Enable or disable column clustering (default `true`).
+    /// Enable or disable column clustering (default `true`). The same
+    /// [`MAX_CLUSTER_LEAVES`] limit as for rows applies.
     pub fn with_cluster_cols(mut self, v: bool) -> Self {
         self.cluster_cols = v;
         self
@@ -692,6 +704,31 @@ impl Clustermap {
     }
 
     /// `(rows, cols)` of the cell matrix, from whichever data is in use.
+    /// Whether rows (`rows = true`) or columns are clustered from the data:
+    /// asked for, numeric data, no tree given, and between 2 and
+    /// [`MAX_CLUSTER_LEAVES`] items.
+    pub(crate) fn clusters(&self, rows: bool) -> bool {
+        let (n_rows, n_cols) = self.dims();
+        let (asked, tree, n) = if rows {
+            (self.cluster_rows, self.row_tree.is_some(), n_rows)
+        } else {
+            (self.cluster_cols, self.col_tree.is_some(), n_cols)
+        };
+        asked && !tree && self.categorical_data.is_none() && (2..=MAX_CLUSTER_LEAVES).contains(&n)
+    }
+
+    /// Whether clustering was asked for but skipped because there are more
+    /// than [`MAX_CLUSTER_LEAVES`] rows (`rows = true`) or columns.
+    pub(crate) fn clustering_skipped(&self, rows: bool) -> Option<usize> {
+        let (n_rows, n_cols) = self.dims();
+        let (asked, tree, n) = if rows {
+            (self.cluster_rows, self.row_tree.is_some(), n_rows)
+        } else {
+            (self.cluster_cols, self.col_tree.is_some(), n_cols)
+        };
+        (asked && !tree && self.categorical_data.is_none() && n > MAX_CLUSTER_LEAVES).then_some(n)
+    }
+
     pub fn dims(&self) -> (usize, usize) {
         match &self.categorical_data {
             Some(d) => (d.len(), d.first().map_or(0, Vec::len)),
@@ -753,5 +790,34 @@ impl Clustermap {
     pub fn with_col_label_rotation(mut self, degrees: f64) -> Self {
         self.col_label_rotation = degrees;
         self
+    }
+}
+
+#[cfg(test)]
+mod cluster_limit_tests {
+    use super::{Clustermap, MAX_CLUSTER_LEAVES};
+
+    fn grid(rows: usize, cols: usize) -> Clustermap {
+        Clustermap::new().with_data((0..rows).map(|r| (0..cols).map(move |c| (r * c) as f64)))
+    }
+
+    #[test]
+    fn clustering_stops_above_the_limit() {
+        let at = grid(MAX_CLUSTER_LEAVES, 2);
+        assert!(at.clusters(true) && at.clusters(false));
+        assert_eq!(at.clustering_skipped(true), None);
+
+        let over = grid(MAX_CLUSTER_LEAVES + 1, 2);
+        assert!(!over.clusters(true) && over.clusters(false));
+        assert_eq!(over.clustering_skipped(true), Some(MAX_CLUSTER_LEAVES + 1));
+        assert_eq!(over.clustering_skipped(false), None);
+
+        // Not asked for: neither clustered nor reported.
+        let off = grid(MAX_CLUSTER_LEAVES + 1, 2).with_cluster_rows(false);
+        assert!(!off.clusters(true));
+        assert_eq!(off.clustering_skipped(true), None);
+
+        // One item has nothing to cluster.
+        assert!(!grid(1, 3).clusters(true));
     }
 }

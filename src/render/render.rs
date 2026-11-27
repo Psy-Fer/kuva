@@ -8737,11 +8737,9 @@ impl ClustermapFrame {
 }
 
 pub(crate) fn clustermap_frame(cm: &Clustermap, tsf: f64, fonts: &FontSet) -> ClustermapFrame {
-    let (n_rows, n_cols) = cm.dims();
-    let numeric = cm.categorical_data.is_none();
     // Same conditions as the tree building in `add_clustermap`.
-    let has_row_tree = cm.row_tree.is_some() || (numeric && cm.cluster_rows && n_rows >= 2);
-    let has_col_tree = cm.col_tree.is_some() || (numeric && cm.cluster_cols && n_cols >= 2);
+    let has_row_tree = cm.row_tree.is_some() || cm.clusters(true);
+    let has_col_tree = cm.col_tree.is_some() || cm.clusters(false);
     let row_dend_w = if has_row_tree {
         cm.row_dendrogram_width
     } else {
@@ -8886,10 +8884,23 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
         .map(|s| s.as_str())
         .collect();
 
+    for (rows, what) in [(true, "rows"), (false, "columns")] {
+        if let Some(n) = cm.clustering_skipped(rows) {
+            scene.warn(
+                "clustermap.not_clustered",
+                format!(
+                    "clustermap has {n} {what}, more than the {} that are clustered; \
+                     they are kept in data order",
+                    crate::plot::clustermap::MAX_CLUSTER_LEAVES
+                ),
+            );
+        }
+    }
+
     let row_tree: Option<(Vec<crate::plot::phylo::PhyloNode>, usize)> =
         if let Some(ref tree) = cm.row_tree {
             Some((tree.nodes.clone(), tree.root))
-        } else if numeric && cm.cluster_rows && n_rows >= 2 {
+        } else if cm.clusters(true) {
             let dist = euclidean_dist_matrix(&cm.data);
             Some(render_utils::upgma(&row_label_strs, &dist))
         } else {
@@ -8899,7 +8910,7 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
     let col_tree: Option<(Vec<crate::plot::phylo::PhyloNode>, usize)> =
         if let Some(ref tree) = cm.col_tree {
             Some((tree.nodes.clone(), tree.root))
-        } else if numeric && cm.cluster_cols && n_cols >= 2 {
+        } else if cm.clusters(false) {
             let transposed: Vec<Vec<f64>> = (0..n_cols)
                 .map(|j| (0..n_rows).map(|i| cm.data[i][j]).collect())
                 .collect();
