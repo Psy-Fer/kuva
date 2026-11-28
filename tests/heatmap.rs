@@ -632,3 +632,19 @@ fn test_heatmap_bad_edges_fall_back() {
     };
     assert_eq!(render(bad), render(plain));
 }
+
+#[test]
+fn tiny_span_heatmap_cells_reach_the_colour_bar_top() {
+    let top = ColorMap::Viridis.map(1.0);
+    let heatmap = Heatmap::new()
+        .with_data(vec![vec![1e-16, 2e-16], vec![2e-16, 2e-16]])
+        .with_color_map(ColorMap::Viridis);
+    let plots = vec![Plot::Heatmap(heatmap)];
+    let layout = Layout::auto_from_plots(&plots);
+    let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
+    let n = svg.matches(&format!("fill=\"{top}\"")).count();
+    assert!(
+        n >= 2,
+        "the max cells should use the colour bar's top colour, not only the bar itself"
+    );
+}
