@@ -3196,7 +3196,14 @@ fn add_heatmap(heatmap: &Heatmap, scene: &mut Scene, computed: &ComputedLayout) 
             max = v;
         }
     }
-    let norm = |v: f64| (v - min) / (max - min + f64::EPSILON);
+    let span = max - min;
+    let norm = |v: f64| {
+        if span.is_finite() && span > 0.0 {
+            (v - min) / span
+        } else {
+            0.0
+        }
+    };
 
     let cmap = if computed.bw_mode {
         crate::render::bw::bw_colormap()
