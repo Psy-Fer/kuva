@@ -1583,14 +1583,15 @@ mod tests {
     #[cfg(feature = "typst-math")]
     #[test]
     fn typst_math_compiles_slashes_and_comment_like_text() {
-        let frag = render_label_svg(
-            "rate // mg/mL /* note */ $x$",
-            12.0,
-            Some(&crate::render::color::Color::Rgb(0, 0, 0)),
-        );
+        let black = crate::render::color::Color::Rgb(0, 0, 0);
+        let full = render_label_svg("rate // mg/mL /* note */ $x$", 12.0, Some(&black))
+            .expect("text containing // and /* beside math should compile in Typst");
+        let short = render_label_svg("rate $x$", 12.0, Some(&black)).unwrap();
         assert!(
-            frag.is_some(),
-            "text containing // and /* beside math should compile cleanly in Typst"
+            full.width_pt > short.width_pt * 2.0,
+            "the text after // must render, not be commented out ({} vs {})",
+            full.width_pt,
+            short.width_pt
         );
     }
 }

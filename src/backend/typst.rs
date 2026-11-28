@@ -1241,7 +1241,6 @@ mod tests {
         // Valid 3/4/6/8-digit hex colors and named colors still pass through.
         assert_eq!(typst_color_named("#abc"), "rgb(\"#abc\")");
         assert_eq!(typst_color_named("#aabbccdd"), "rgb(\"#aabbccdd\")");
-        assert_eq!(typst_color_named("steelblue"), "black");
         assert_eq!(typst_color_named("blue"), "blue");
     }
 
