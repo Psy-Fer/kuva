@@ -59,6 +59,13 @@ impl Color {
             Color::Rgb(r, g, b) => Some((*r, *g, *b)),
             Color::None => None,
             Color::Css(s) => {
+                if let Some(hex) = s.strip_prefix('#').filter(|h| h.len() == 4 || h.len() == 8) {
+                    let w = hex.len() / 4;
+                    let ch = |i: usize| {
+                        hex_byte(hex, i * w..(i + 1) * w).map(|v| if w == 1 { v * 17 } else { v })
+                    };
+                    return Some((ch(0)?, ch(1)?, ch(2)?));
+                }
                 if let Some(inner) = s.strip_prefix("rgba(").and_then(|t| t.strip_suffix(')')) {
                     let mut parts = inner.split(',');
                     let (r, g, b, _a) =
@@ -429,6 +436,9 @@ mod tests {
             Color::from("rgba(10, 20, 30, 0.5)").to_rgb(),
             Some((10, 20, 30))
         );
+        assert_eq!(Color::from("#44015480").to_rgb(), Some((68, 1, 84)));
+        assert_eq!(Color::from("#4f08").to_rgb(), Some((68, 255, 0)));
+        assert_eq!(Color::from("#zz015480").to_rgb(), None);
         assert_eq!(Color::from("url(#grad)").to_rgb(), None);
         assert_eq!(Color::None.to_rgb(), None);
     }
