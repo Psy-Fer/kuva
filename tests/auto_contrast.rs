@@ -1,9 +1,9 @@
 use kuva::backend::svg::SvgBackend;
 use kuva::backend::terminal::TerminalBackend;
 use kuva::plot::{
-    Clustermap, ColorMap, FunnelPlot, GanttPlot, Heatmap, NetworkPlot, PieLabelPosition, PiePlot,
-    PopulationPyramid, RosePlot, SankeyPlot, StreamgraphPlot, SunburstColorMode, SunburstPlot,
-    TreemapColorMode, TreemapNode, TreemapPlot,
+    BrickPlot, Clustermap, ColorMap, FunnelPlot, GanttPlot, Heatmap, NetworkPlot, PieLabelPosition,
+    PiePlot, PopulationPyramid, RosePlot, SankeyPlot, StreamgraphPlot, SunburstColorMode,
+    SunburstPlot, TreemapColorMode, TreemapNode, TreemapPlot,
 };
 use kuva::render::layout::Layout;
 use kuva::render::plots::Plot;
@@ -292,4 +292,17 @@ fn rose_sankey_sunburst_network_pyramid_and_funnel_dark_theme() {
     let layout = Layout::auto_from_plots(&plots);
     let term = TerminalBackend::new(40, 16).render_scene(&render_multiple(plots, layout));
     assert!(!term.is_empty());
+}
+
+#[test]
+fn brick_values_without_template_entry_contrast_with_grey_brick() {
+    let brick = BrickPlot::new()
+        .with_sequences(["XQ"])
+        .with_names(["read"])
+        .with_values();
+    let plots = vec![Plot::Brick(brick)];
+    let layout = Layout::auto_from_plots(&plots);
+    let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
+    assert_eq!(text_fill_for(&svg, "X").as_deref(), Some("#000000"));
+    assert_eq!(text_fill_for(&svg, "Q").as_deref(), Some("#000000"));
 }

@@ -4032,7 +4032,7 @@ fn add_brickplot(brickplot: &BrickPlot, scene: &mut Scene, computed: &ComputedLa
                     .as_ref()
                     .and_then(|t| t.get(&value))
                     .map(|c| Color::from(c.as_str()))
-                    .unwrap_or_else(|| Color::from("black"));
+                    .unwrap_or_else(|| Color::from(dna_color('N')));
                 scene.add(Primitive::Text {
                     x: x0 + ((x1 - x0).abs() / 2.0),
                     y: y0
