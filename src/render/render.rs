@@ -24442,13 +24442,13 @@ fn rose_r(cum: f64, max_val: f64, max_r: f64, base_r: f64, enc: &RoseEncoding) -
 fn rose_wedge(cx: f64, cy: f64, r_inner: f64, r_outer: f64, a1: f64, a2: f64, cw: bool) -> String {
     let (ox1, oy1) = compass_xy(cx, cy, r_outer, a1);
     let (ox2, oy2) = compass_xy(cx, cy, r_outer, a2);
-    let mut span = if cw { a2 - a1 } else { a1 - a2 };
-    while span < 0.0 {
-        span += 360.0;
-    }
-    while span >= 360.0 {
-        span -= 360.0;
-    }
+    // Reduce the span to [0, 360). Repeated adding or subtracting of 360
+    // never finishes when the span is infinite, or so large that 360 is
+    // below its precision. For spans within one turn of [0, 360),
+    // rem_euclid gives the same result as a single add or subtract.
+    let span = (if cw { a2 - a1 } else { a1 - a2 }).rem_euclid(360.0);
+    // rem_euclid of a tiny negative number rounds up to 360.0 exactly.
+    let span = if span >= 360.0 { span - 360.0 } else { span };
     let la = if span > 180.0 { 1 } else { 0 };
     let s_out = if cw { 1 } else { 0 };
     let s_in = 1 - s_out;
@@ -24546,6 +24546,15 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
         return;
     }
 
+    // The fields are public, so they can hold values the builders refuse.
+    // An infinite angle would put NaN into every coordinate.
+    let start = if rp.start_angle.is_finite() {
+        rp.start_angle
+    } else {
+        0.0
+    };
+    let gap = if rp.gap.is_finite() { rp.gap } else { 0.0 };
+
     let label_margin = if rp.show_labels { 34.0 } else { 8.0 };
     let max_r = (pw.min(ph) / 2.0 - label_margin).max(10.0);
     let base_r = rp.inner_radius * max_r;
@@ -24594,7 +24603,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
                         }
                     }
                 };
-                let (lx, ly) = compass_xy(cx, cy, gr, rp.start_angle);
+                let (lx, ly) = compass_xy(cx, cy, gr, start);
                 scene.add(Primitive::Text {
                     x: lx + 3.0,
                     y: ly - 2.0,
@@ -24612,7 +24621,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
     // ── Spokes ───────────────────────────────────────────────────────────────
     if rp.show_spokes {
         for i in 0..n {
-            let a = rose_center_angle(i, n, rp.start_angle, rp.clockwise);
+            let a = rose_center_angle(i, n, start, rp.clockwise);
             let (sx, sy) = compass_xy(cx, cy, max_r, a);
             let inner_r = if base_r > 0.5 { base_r } else { 0.0 };
             let (bx, by) = compass_xy(cx, cy, inner_r, a);
@@ -24633,7 +24642,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
         match &rp.mode {
             RoseMode::Stacked => {
                 for i in 0..n {
-                    let (a1, a2) = rose_sector_angles(i, n, rp.start_angle, rp.clockwise, rp.gap);
+                    let (a1, a2) = rose_sector_angles(i, n, start, rp.clockwise, gap);
                     let mut cum = 0.0_f64;
                     let mut last_r_inn = base_r;
                     for (j, series) in rp.series.iter().enumerate() {
@@ -24669,7 +24678,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
                     }
                     if rp.show_values && cum > f64::EPSILON {
                         let r_out_tip = rose_r(cum, max_total, max_r, base_r, &rp.encoding);
-                        let ac = rose_center_angle(i, n, rp.start_angle, rp.clockwise);
+                        let ac = rose_center_angle(i, n, start, rp.clockwise);
                         let (lx, ly) = if rp.show_labels && r_out_tip - last_r_inn > 16.0 {
                             // Place inside the wedge tip to avoid colliding with sector labels
                             compass_xy(cx, cy, r_out_tip - 8.0, ac)
@@ -24701,8 +24710,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
                         if r_out <= base_r + 0.5 {
                             continue;
                         }
-                        let (a1, a2) =
-                            rose_sub_angles(i, j, n, ns, rp.start_angle, rp.clockwise, rp.gap);
+                        let (a1, a2) = rose_sub_angles(i, j, n, ns, start, rp.clockwise, gap);
                         let color = series
                             .color
                             .clone()
@@ -24733,7 +24741,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
                             .fold(0.0_f64, f64::max);
                         if max_val > f64::EPSILON {
                             let r_out_tip = rose_r(max_val, max_total, max_r, base_r, &rp.encoding);
-                            let ac = rose_center_angle(i, n, rp.start_angle, rp.clockwise);
+                            let ac = rose_center_angle(i, n, start, rp.clockwise);
                             let (lx, ly) = if rp.show_labels && r_out_tip - base_r > 16.0 {
                                 compass_xy(cx, cy, r_out_tip - 8.0, ac)
                             } else {
@@ -24808,7 +24816,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
                 .get(i)
                 .cloned()
                 .unwrap_or_else(|| (i + 1).to_string());
-            let ac = rose_center_angle(i, n, rp.start_angle, rp.clockwise);
+            let ac = rose_center_angle(i, n, start, rp.clockwise);
             let (lx, ly) = compass_xy(cx, cy, max_r + 16.0, ac);
             scene.add(Primitive::Text {
                 x: lx,

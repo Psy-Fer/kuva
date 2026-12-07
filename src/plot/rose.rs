@@ -71,13 +71,15 @@ pub struct RosePlot {
     pub encoding: RoseEncoding,
     /// Multi-series layout mode (default: [`RoseMode::Stacked`]).
     pub mode: RoseMode,
-    /// Start angle in degrees clockwise from north (default: 0.0).
+    /// Start angle in degrees clockwise from north (default: 0.0). A NaN or
+    /// infinite value is drawn as 0.0.
     pub start_angle: f64,
     /// If `true` sectors proceed clockwise (default).
     pub clockwise: bool,
     /// Inner radius as a fraction of the outer radius (0–1); 0 = no hole.  Default: 0.0.
     pub inner_radius: f64,
-    /// Angular gap between adjacent sectors in degrees.  Default: 1.0.
+    /// Angular gap between adjacent sectors in degrees.  Default: 1.0. A NaN
+    /// or infinite value is drawn as 0.0.
     pub gap: f64,
     /// Draw concentric grid rings.  Default: `true`.
     pub show_grid: bool,
@@ -238,7 +240,8 @@ impl RosePlot {
         self
     }
 
-    /// Set the start angle in degrees clockwise from north.
+    /// Set the start angle in degrees clockwise from north. A NaN or infinite
+    /// value is drawn as 0.0.
     pub fn with_start_angle(mut self, deg: f64) -> Self {
         self.start_angle = deg;
         self
@@ -256,7 +259,8 @@ impl RosePlot {
         self
     }
 
-    /// Set the angular gap between adjacent sectors in degrees.
+    /// Set the angular gap between adjacent sectors in degrees. Negative
+    /// values become 0.0, and a NaN or infinite value is drawn as 0.0.
     pub fn with_gap(mut self, gap: f64) -> Self {
         self.gap = gap.max(0.0);
         self
