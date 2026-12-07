@@ -118,3 +118,22 @@ fn many_thin_lines_to_far_off_coordinates_render() {
     }
     render_both(prims);
 }
+
+#[test]
+fn closepath_followed_by_a_number_renders() {
+    // The terminal path parser reran closepath forever when a number followed
+    // it, pushing a command each time until memory ran out.
+    let mut prims = Vec::new();
+    for z in ["Z", "z"] {
+        for tail in ["5", " 5", " 5 6", " 1 2 3 4 5 6 7"] {
+            for fill in [false, true] {
+                prims.push(path(
+                    format!("M 10 10 L 100 10 L 100 80 {z}{tail}"),
+                    fill,
+                    None,
+                ));
+            }
+        }
+    }
+    render_both(prims);
+}

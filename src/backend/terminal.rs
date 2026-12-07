@@ -1108,7 +1108,7 @@ fn emit_color(out: &mut String, prev: &mut Option<Rgb>, rgb: Rgb) {
 
 // ── SVG path parsing ──────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum PathCmd {
     MoveTo(f64, f64),
     LineTo(f64, f64),
@@ -1224,7 +1224,13 @@ fn parse_path(d: &str) -> Vec<PathCmd> {
     let mut start_x = 0.0_f64;
     let mut start_y = 0.0_f64;
 
-    while !ts.is_empty() {
+    // Every iteration consumes at least one token or stops, so the loop never
+    // needs more iterations than there are tokens. The cap keeps a future arm
+    // that forgets to consume from looping forever.
+    let max_iterations = ts.tokens.len();
+    let mut iterations = 0usize;
+    while !ts.is_empty() && iterations < max_iterations {
+        iterations += 1;
         if let Some(c) = ts.peek_cmd() {
             cur_cmd = c;
             ts.consume_cmd();
@@ -1348,7 +1354,11 @@ fn parse_path(d: &str) -> Vec<PathCmd> {
                 cmds.push(PathCmd::ClosePath);
                 cur_x = start_x;
                 cur_y = start_y;
-                true
+                // Closepath takes no operands, so it can't repeat implicitly.
+                // A number after it is an error that ends the path, as in
+                // SVG. Otherwise this arm consumes nothing, so the loop would
+                // rerun it forever, pushing a ClosePath each time.
+                !ts.is_at_num()
             }
             'A' => match (
                 ts.next_num(),
@@ -1551,6 +1561,56 @@ mod tests {
     use super::*;
     use crate::render::color::Color;
     use crate::render::render::{Scene, TextAnchor};
+
+    #[test]
+    fn closepath_followed_by_numbers_ends_the_path() {
+        use PathCmd::*;
+        for z in ["Z", "z"] {
+            for tail in [" 5", " 5 6", " 5 6 7 8 L 9 9", "1"] {
+                let d = format!("M 0 0 L 10 0 L 10 10 {z}{tail}");
+                assert_eq!(
+                    parse_path(&d),
+                    [
+                        MoveTo(0.0, 0.0),
+                        LineTo(10.0, 0.0),
+                        LineTo(10.0, 10.0),
+                        ClosePath
+                    ],
+                    "{d}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn closepath_then_a_command_or_the_end_parses_as_before() {
+        use PathCmd::*;
+        assert_eq!(
+            parse_path("M 0 0 L 1 0 Z M 5 5 L 6 5 z"),
+            [
+                MoveTo(0.0, 0.0),
+                LineTo(1.0, 0.0),
+                ClosePath,
+                MoveTo(5.0, 5.0),
+                LineTo(6.0, 5.0),
+                ClosePath
+            ]
+        );
+        // After z, a relative move starts from the subpath start.
+        assert_eq!(
+            parse_path("M 2 2 l 3 0 z m 1 1"),
+            [
+                MoveTo(2.0, 2.0),
+                LineTo(5.0, 2.0),
+                ClosePath,
+                MoveTo(3.0, 3.0)
+            ]
+        );
+        assert_eq!(
+            parse_path("M 0 0 Z Z"),
+            [MoveTo(0.0, 0.0), ClosePath, ClosePath]
+        );
+    }
 
     fn text(x: f64, content: &str, color: &str) -> Primitive {
         Primitive::Text {
