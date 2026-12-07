@@ -16073,13 +16073,16 @@ fn display_axes(sankey: &SankeyPlot, nodes_in_col: &[Vec<usize>]) -> Vec<Option<
         .collect()
 }
 
+/// Flow from each node in display column `col - 1` to each node in column
+/// `col`, summed in input order. `node_col[i]` is node `i`'s display column.
 fn left_pair_weights(
     sankey: &SankeyPlot,
-    left_members: &[usize],
-    right_members: &[usize],
+    node_col: &[usize],
+    col: usize,
     left_axis: Option<usize>,
     right_axis: Option<usize>,
 ) -> HashMap<(usize, usize), f64> {
+    let in_col = |node: usize, c: usize| node_col.get(node) == Some(&c);
     let mut weights = HashMap::new();
     if !sankey.alluvia.is_empty() {
         if let (Some(left_axis), Some(right_axis)) = (left_axis, right_axis) {
@@ -16087,7 +16090,7 @@ fn left_pair_weights(
                 if left_axis < alluvium.nodes.len() && right_axis < alluvium.nodes.len() {
                     let src = alluvium.nodes[left_axis];
                     let dst = alluvium.nodes[right_axis];
-                    if left_members.contains(&src) && right_members.contains(&dst) {
+                    if in_col(src, col - 1) && in_col(dst, col) {
                         *weights.entry((src, dst)).or_insert(0.0) += alluvium.value;
                     }
                 }
@@ -16097,7 +16100,7 @@ fn left_pair_weights(
     }
 
     for link in &sankey.links {
-        if left_members.contains(&link.source) && right_members.contains(&link.target) {
+        if in_col(link.source, col - 1) && in_col(link.target, col) {
             *weights.entry((link.source, link.target)).or_insert(0.0) += link.value;
         }
     }
@@ -16131,30 +16134,50 @@ fn resolve_left_colors(
     }
 
     let axes = display_axes(sankey, nodes_in_col);
+    // Display column and position within it, per node. A node in no column
+    // gets usize::MAX and matches nothing.
+    let mut node_col = vec![usize::MAX; sankey.nodes.len()];
+    let mut node_pos = vec![usize::MAX; sankey.nodes.len()];
+    for (c, members) in nodes_in_col.iter().enumerate() {
+        for (p, &i) in members.iter().enumerate() {
+            if let Some(slot) = node_col.get_mut(i) {
+                *slot = c;
+                node_pos[i] = p;
+            }
+        }
+    }
     for col_idx in 1..nodes_in_col.len() {
-        let pair_weights = left_pair_weights(
-            sankey,
-            &nodes_in_col[col_idx - 1],
-            &nodes_in_col[col_idx],
-            axes[col_idx - 1],
-            axes[col_idx],
-        );
+        let pair_weights =
+            left_pair_weights(sankey, &node_col, col_idx, axes[col_idx - 1], axes[col_idx]);
+        // Parents with flow into each child, by parent position. Visiting
+        // only these, plus the first parent with no flow (weight 0), picks
+        // the same parent as visiting every parent in order: a tie goes to
+        // the earlier one, and later zero-weight parents can't beat it.
+        let mut flows: HashMap<usize, Vec<(usize, f64)>> = HashMap::new();
+        for (&(parent, child), &w) in &pair_weights {
+            flows.entry(child).or_default().push((node_pos[parent], w));
+        }
+        let parents = &nodes_in_col[col_idx - 1];
         for &node_idx in &nodes_in_col[col_idx] {
             if colors[node_idx].is_some() {
                 continue;
             }
+            let mut candidates = flows.remove(&node_idx).unwrap_or_default();
+            candidates.sort_by_key(|&(pos, _)| pos);
+            let first_without = (0..parents.len())
+                .find(|p| candidates.binary_search_by_key(p, |&(pos, _)| pos).is_err());
+            if let Some(p) = first_without {
+                let at = candidates.partition_point(|&(pos, _)| pos < p);
+                candidates.insert(at, (p, 0.0));
+            }
             let mut total = 0.0;
             let mut best_parent = None;
             let mut best_weight = f64::NEG_INFINITY;
-            for &parent_idx in &nodes_in_col[col_idx - 1] {
-                let weight = pair_weights
-                    .get(&(parent_idx, node_idx))
-                    .copied()
-                    .unwrap_or(0.0);
+            for (pos, weight) in candidates {
                 total += weight;
                 if weight > best_weight {
                     best_weight = weight;
-                    best_parent = Some(parent_idx);
+                    best_parent = Some(parents[pos]);
                 }
             }
             let share = if total > 0.0 {
@@ -16499,6 +16522,8 @@ fn add_sankey(sankey: &SankeyPlot, scene: &mut Scene, computed: &ComputedLayout)
         (col[tgt], pos_in_col[tgt], pos_in_col[src])
     });
 
+    // Width of each node's label, measured once, for flow label placement.
+    let mut src_label_w: Vec<Option<f64>> = vec![None; n];
     for &li in link_order.iter() {
         let link = &sankey.links[li];
         let src = link.source;
@@ -16591,11 +16616,13 @@ fn add_sankey(sankey: &SankeyPlot, scene: &mut Scene, computed: &ComputedLayout)
             let src_label_right = if col[src] == 0 {
                 x_src + edge_margin // source label is on the LEFT; right is clear
             } else {
-                let label_w = computed.fonts.measure_text_width(
-                    &sankey.nodes[src].label,
-                    bs,
-                    FontStyle::Regular,
-                );
+                let label_w = *src_label_w[src].get_or_insert_with(|| {
+                    computed.fonts.measure_text_width(
+                        &sankey.nodes[src].label,
+                        bs,
+                        FontStyle::Regular,
+                    )
+                });
                 x_src + 6.0 + label_w + edge_margin
             };
             let clear_end = x_tgt - edge_margin;

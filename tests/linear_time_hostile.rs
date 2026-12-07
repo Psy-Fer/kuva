@@ -433,7 +433,7 @@ fn warning_codes(scene: &Scene) -> Vec<&'static str> {
 #[test]
 fn sankey_crossing_reduction_with_many_nodes() {
     // The ordering search built n x n distance tables and took time growing
-    // with n^3 (6,000 nodes: 290 MB per table and about 2 x 10^11 steps). Over
+    // with n^3 (30,000 nodes: 7 GB per table and about 3 x 10^13 steps). Over
     // the node limit, nodes keep input order and rendering warns.
     for order in [
         SankeyNodeOrder::CrossingReduction,
@@ -441,17 +441,17 @@ fn sankey_crossing_reduction_with_many_nodes() {
     ] {
         let scene = hostile::bounded(64 << 20, move || {
             let mut s = SankeyPlot::new().with_node_order(order);
-            for i in 0..3_000 {
+            for i in 0..15_000 {
                 s = s.with_link(format!("a{i}"), format!("b{i}"), 1.0);
             }
             sankey_scene(s)
         });
         assert_eq!(warning_codes(&scene), ["sankey.order_skipped"]);
-        assert!(scene.warnings[0].message.contains("6000 nodes"));
+        assert!(scene.warnings[0].message.contains("30000 nodes"));
 
         let scene = hostile::bounded(64 << 20, move || {
             let mut s = SankeyPlot::new().with_node_order(order);
-            for i in 0..2_000 {
+            for i in 0..10_000 {
                 s = s.with_alluvium([format!("a{i}"), format!("b{i}"), format!("c{i}")], 1.0);
             }
             sankey_scene(s)
@@ -527,4 +527,44 @@ fn sankey_crossing_reduction_with_many_alluvia() {
     assert!(scene.warnings[0]
         .message
         .contains("2100000 axis x alluvium cells"));
+}
+
+#[test]
+fn sankey_build_and_left_colouring_with_many_nodes() {
+    // The builders found each node and link by scanning every one so far, and
+    // left colouring tested column membership with Vec::contains and looped
+    // over every parent for every child: 30,000 distinct nodes per column is
+    // about 10^9 steps for each. Flow labels measured the source label once
+    // per link.
+    let scene = hostile::bounded(64 << 20, || {
+        let mut s = SankeyPlot::new().with_left_coloring().with_flow_labels();
+        for i in 0..30_000usize {
+            s = s
+                .with_link(format!("a{i}"), format!("b{i}"), 1.0 + (i % 5) as f64)
+                .with_link(format!("a{i}"), format!("b{}", (i + 1) % 30_000), 1.0);
+        }
+        assert_eq!(s.nodes.len(), 60_000);
+        sankey_scene(s)
+    });
+    assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+
+    let scene = hostile::bounded(64 << 20, || {
+        let mut s = SankeyPlot::new().with_left_coloring().with_flow_labels();
+        for i in 0..30_000usize {
+            s = s.with_alluvium(
+                [format!("a{i}"), format!("b{i}"), format!("c{}", i % 7)],
+                1.0,
+            );
+            // Repeats accumulate into the existing links.
+            s = s.with_alluvium(
+                [format!("a{i}"), format!("b{i}"), format!("c{}", i % 7)],
+                2.0,
+            );
+        }
+        assert_eq!(s.nodes.len(), 60_007);
+        assert_eq!(s.links.len(), 60_000);
+        assert!(s.links.iter().all(|l| l.value == 3.0));
+        sankey_scene(s)
+    });
+    assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
 }

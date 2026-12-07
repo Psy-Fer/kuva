@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::render::layout::TickFormat;
 
 /// How ribbon colors are assigned in a Sankey diagram.
@@ -114,6 +116,46 @@ pub struct SankeyPlot {
     /// Minimum ribbon height in pixels required to render a label.
     /// Set to `0.0` to always show labels regardless of ribbon size (default `8.0`).
     pub flow_label_min_height: f64,
+    /// Lookup tables the builder methods use to find nodes by id and links by
+    /// endpoints. See [`SankeyIndex`].
+    index: SankeyIndex,
+}
+
+/// Lookup tables for the builder methods, so adding a link or alluvium doesn't
+/// scan every node and link.
+///
+/// The public `nodes` and `links` fields can still be edited directly. Entries
+/// appended directly are indexed on the next builder call; a shorter list, or a
+/// change to the last indexed entry, makes the index rebuild; and every hit is
+/// checked against the entry it points to (a mismatch rebuilds the index).
+/// Known hole: changing a node's `id`, or a link's endpoints or colour, in place
+/// to new values anywhere but the end is not noticed, so a later builder call
+/// may add a new node or link where a full scan would have found the edited
+/// one.
+#[derive(Clone, Default)]
+struct SankeyIndex {
+    /// Node id -> index of the first node with that id.
+    nodes: HashMap<String, usize>,
+    /// How many of `SankeyPlot::nodes` are in `nodes`.
+    nodes_seen: usize,
+    /// Id of the last node indexed, to notice a node replaced at the end.
+    last_node: Option<String>,
+    /// (source, target) -> index of the first link between them with no colour.
+    links: HashMap<(usize, usize), usize>,
+    /// How many of `SankeyPlot::links` are in `links`.
+    links_seen: usize,
+    /// Endpoints and colour state of the last link indexed.
+    last_link: Option<(usize, usize, bool)>,
+}
+
+impl std::fmt::Debug for SankeyIndex {
+    // Counts only: the maps' iteration order isn't stable.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SankeyIndex")
+            .field("nodes_seen", &self.nodes_seen)
+            .field("links_seen", &self.links_seen)
+            .finish()
+    }
 }
 
 impl Default for SankeyPlot {
@@ -144,12 +186,13 @@ impl SankeyPlot {
             flow_label_format: TickFormat::Auto,
             flow_label_unit: None,
             flow_label_min_height: 8.0,
+            index: SankeyIndex::default(),
         }
     }
 
     /// Find an existing node by internal id, or insert a new one and return its index.
     fn node_index_internal(&mut self, id: &str, label: &str, column: Option<usize>) -> usize {
-        if let Some(idx) = self.nodes.iter().position(|n| n.id == id) {
+        if let Some(idx) = self.find_node(id) {
             return idx;
         }
         let idx = self.nodes.len();
@@ -159,6 +202,7 @@ impl SankeyPlot {
             color: None,
             column,
         });
+        self.sync_node_index();
         idx
     }
 
@@ -202,6 +246,7 @@ impl SankeyPlot {
             value: value.into(),
             color: None,
         });
+        self.sync_link_index();
         self
     }
 
@@ -223,6 +268,7 @@ impl SankeyPlot {
             value: value.into(),
             color: Some(color.into()),
         });
+        self.sync_link_index();
         self
     }
 
@@ -249,13 +295,77 @@ impl SankeyPlot {
         self
     }
 
+    /// Index nodes appended since the last call; rebuild if the list shrank.
+    fn sync_node_index(&mut self) {
+        let index = &mut self.index;
+        let last_changed = index.nodes_seen > 0
+            && self.nodes.get(index.nodes_seen - 1).map(|n| &n.id) != index.last_node.as_ref();
+        if self.nodes.len() < index.nodes_seen || last_changed {
+            index.nodes.clear();
+            index.nodes_seen = 0;
+        }
+        for (i, node) in self.nodes.iter().enumerate().skip(index.nodes_seen) {
+            index.nodes.entry(node.id.clone()).or_insert(i);
+        }
+        index.nodes_seen = self.nodes.len();
+        index.last_node = self.nodes.last().map(|n| n.id.clone());
+    }
+
+    /// The first node with this id, as `nodes.iter().position(..)` gives it.
+    fn find_node(&mut self, id: &str) -> Option<usize> {
+        self.sync_node_index();
+        match self.index.nodes.get(id) {
+            Some(&i) if self.nodes.get(i).is_some_and(|n| n.id == id) => Some(i),
+            Some(_) => {
+                // A node was edited in place: rebuild from scratch.
+                self.index.nodes.clear();
+                self.index.nodes_seen = 0;
+                self.sync_node_index();
+                self.index.nodes.get(id).copied()
+            }
+            None => None,
+        }
+    }
+
+    /// Index links appended since the last call; rebuild if the list shrank.
+    fn sync_link_index(&mut self) {
+        let index = &mut self.index;
+        let key = |l: &SankeyLink| (l.source, l.target, l.color.is_none());
+        let last_changed = index.links_seen > 0
+            && self.links.get(index.links_seen - 1).map(key) != index.last_link;
+        if self.links.len() < index.links_seen || last_changed {
+            index.links.clear();
+            index.links_seen = 0;
+        }
+        for (i, link) in self.links.iter().enumerate().skip(index.links_seen) {
+            if link.color.is_none() {
+                index.links.entry((link.source, link.target)).or_insert(i);
+            }
+        }
+        index.links_seen = self.links.len();
+        index.last_link = self.links.last().map(key);
+    }
+
+    /// The first uncoloured link from `source` to `target`.
+    fn find_plain_link(&mut self, source: usize, target: usize) -> Option<usize> {
+        self.sync_link_index();
+        let matches =
+            |l: &SankeyLink| l.source == source && l.target == target && l.color.is_none();
+        match self.index.links.get(&(source, target)) {
+            Some(&i) if self.links.get(i).is_some_and(matches) => Some(i),
+            Some(_) => {
+                self.index.links.clear();
+                self.index.links_seen = 0;
+                self.sync_link_index();
+                self.index.links.get(&(source, target)).copied()
+            }
+            None => None,
+        }
+    }
+
     fn add_or_accumulate_link(&mut self, source: usize, target: usize, value: f64) {
-        if let Some(link) = self
-            .links
-            .iter_mut()
-            .find(|l| l.source == source && l.target == target && l.color.is_none())
-        {
-            link.value += value;
+        if let Some(i) = self.find_plain_link(source, target) {
+            self.links[i].value += value;
         } else {
             self.links.push(SankeyLink {
                 source,
@@ -263,6 +373,7 @@ impl SankeyPlot {
                 value,
                 color: None,
             });
+            self.sync_link_index();
         }
     }
 
@@ -419,5 +530,93 @@ impl SankeyPlot {
     pub fn with_flow_label_min_height(mut self, min_h: f64) -> Self {
         self.flow_label_min_height = min_h;
         self
+    }
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    fn ids(s: &SankeyPlot) -> Vec<&str> {
+        s.nodes.iter().map(|n| n.id.as_str()).collect()
+    }
+
+    #[test]
+    fn builders_reuse_nodes_and_accumulate_links() {
+        let s = SankeyPlot::new()
+            .with_alluvium(["x", "y"], 1.0)
+            .with_alluvium(["x", "y"], 2.0)
+            .with_link("p", "q", 4.0)
+            .with_link("p", "q", 5.0);
+        assert_eq!(ids(&s), ["0~~x", "1~~y", "p", "q"]);
+        // Alluvia accumulate; with_link always adds a link.
+        let v: Vec<f64> = s.links.iter().map(|l| l.value).collect();
+        assert_eq!(v, [3.0, 4.0, 5.0]);
+    }
+
+    #[test]
+    fn nodes_pushed_directly_are_found() {
+        let mut s = SankeyPlot::new().with_node("a");
+        s.nodes.push(SankeyNode {
+            id: "b".into(),
+            label: "b".into(),
+            color: None,
+            column: None,
+        });
+        let s = s.with_link("a", "b", 1.0);
+        assert_eq!(ids(&s), ["a", "b"]);
+        assert_eq!((s.links[0].source, s.links[0].target), (0, 1));
+    }
+
+    #[test]
+    fn removed_nodes_rebuild_the_index() {
+        let mut s = SankeyPlot::new()
+            .with_node("a")
+            .with_node("b")
+            .with_node("c");
+        s.nodes.truncate(1);
+        s.nodes.push(SankeyNode {
+            id: "c".into(),
+            label: "c".into(),
+            color: None,
+            column: None,
+        });
+        // "c" is now at index 1, and "b" is gone.
+        let s = s.with_node_color("c", "red").with_node("b");
+        assert_eq!(ids(&s), ["a", "c", "b"]);
+        assert_eq!(s.nodes[1].color.as_deref(), Some("red"));
+    }
+
+    #[test]
+    fn swapped_nodes_are_found_at_their_new_index() {
+        let mut s = SankeyPlot::new().with_node("a").with_node("b");
+        s.nodes.swap(0, 1);
+        let s = s.with_node_color("a", "red");
+        assert_eq!(ids(&s), ["b", "a"]);
+        assert_eq!(s.nodes[1].color.as_deref(), Some("red"));
+    }
+
+    #[test]
+    fn a_node_replaced_at_the_end_is_found() {
+        let mut s = SankeyPlot::new().with_node("a").with_node("b");
+        s.nodes.pop();
+        s.nodes.push(SankeyNode {
+            id: "z".into(),
+            label: "z".into(),
+            color: None,
+            column: None,
+        });
+        let s = s.with_node_color("z", "red").with_node("b");
+        assert_eq!(ids(&s), ["a", "z", "b"]);
+        assert_eq!(s.nodes[1].color.as_deref(), Some("red"));
+    }
+
+    #[test]
+    fn a_link_coloured_in_place_stops_accumulating() {
+        let mut s = SankeyPlot::new().with_alluvium(["x", "y"], 1.0);
+        s.links[0].color = Some("red".into());
+        let s = s.with_alluvium(["x", "y"], 2.0);
+        let v: Vec<f64> = s.links.iter().map(|l| l.value).collect();
+        assert_eq!(v, [1.0, 2.0]);
     }
 }
