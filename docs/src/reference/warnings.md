@@ -38,6 +38,7 @@ The one-call helpers (`render_to_svg`, `render_to_png`, `render_to_raster`, `ren
 | `chord.not_square` | A chord matrix has a row whose length differs from the number of rows. The chord diagram is not drawn. See [Chord Diagram](../plots/chord.md). |
 | `clustermap.not_clustered` | A clustermap axis asked for clustering has more than `MAX_CLUSTER_LEAVES` (2,000) rows or columns. That axis keeps its data order with no dendrogram. See [Clustermap](../plots/clustermap.md). |
 | `labels.repel_skipped` | More than `MAX_REPEL_LABELS` (1,000) labels asked for repulsion (scatter, volcano or Manhattan `LabelStyle::Repel`, or network `with_repel_labels`). The labels are drawn without repulsion. See [Scatter Plot](../plots/scatter.md). |
+| `network.layout_fallback` | A network using the Kamada-Kawai layout has a connected component of more than `MAX_KAMADA_KAWAI_NODES` (1,000) nodes. That component is laid out with the force-directed layout. See [Network Plot](../plots/network.md). |
 | `swarm.budget` | A beeswarm (strip plot `with_swarm`, or a box or violin swarm overlay) tried `MAX_SWARM_CANDIDATE_CHECKS` (20,000,000) positions in one group and stopped. The remaining points are drawn on the centre line. See [Strip Plot](../plots/strip.md). |
 
 ## Limits that are errors

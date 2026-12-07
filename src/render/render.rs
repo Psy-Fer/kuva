@@ -20606,6 +20606,16 @@ fn add_network(net: &NetworkPlot, scene: &mut Scene, computed: &ComputedLayout) 
         return;
     }
 
+    if let Some(n) = net.kamada_kawai_fallback() {
+        scene.warn(
+            "network.layout_fallback",
+            format!(
+                "a connected component has {n} nodes, more than the {} the Kamada-Kawai \
+                 layout handles; it is laid out with the force-directed layout",
+                crate::plot::network::MAX_KAMADA_KAWAI_NODES
+            ),
+        );
+    }
     let positions = net.compute_positions();
     let font_size = net.label_size.unwrap_or(computed.body_size);
 

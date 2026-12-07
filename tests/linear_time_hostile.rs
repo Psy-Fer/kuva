@@ -383,3 +383,38 @@ fn a_few_repelled_labels_give_no_warning() {
     let layout = Layout::auto_from_plots(&plots);
     assert!(!repel_warned(&render_multiple(plots, layout)));
 }
+
+#[test]
+fn kamada_kawai_with_a_large_component() {
+    // Kamada-Kawai built an n x n distance table with a dense Dijkstra from
+    // every node, n^3 steps: 2,500 nodes meant about 1.6 x 10^10. A component
+    // over the limit now uses the force-directed layout.
+    let scene = hostile::bounded(64 << 20, || {
+        let mut net = NetworkPlot::new().with_layout(NetworkLayout::KamadaKawai);
+        for i in 1..2_500 {
+            net = net.with_edge(format!("n{}", i - 1), format!("n{i}"), 1.0);
+        }
+        // A small separate component still uses Kamada-Kawai.
+        net = net.with_edge("x", "y", 1.0).with_edge("y", "z", 1.0);
+        let plots = vec![Plot::Network(net)];
+        let layout = Layout::auto_from_plots(&plots);
+        render_multiple(plots, layout)
+    });
+    let w: Vec<_> = scene
+        .warnings
+        .iter()
+        .filter(|w| w.code == "network.layout_fallback")
+        .collect();
+    assert_eq!(w.len(), 1, "{:?}", scene.warnings);
+    assert!(w[0].message.contains("2500 nodes"), "{}", w[0].message);
+
+    // A single component takes a separate path.
+    let positions = hostile::bounded(64 << 20, || {
+        let mut net = NetworkPlot::new().with_layout(NetworkLayout::KamadaKawai);
+        for i in 1..2_500 {
+            net = net.with_edge(format!("n{}", i - 1), format!("n{i}"), 1.0);
+        }
+        net.compute_positions()
+    });
+    assert_eq!(positions.len(), 2_500);
+}

@@ -35,6 +35,12 @@
 /// ```
 use std::collections::HashMap;
 
+/// Most nodes a connected component may have for
+/// [`NetworkLayout::KamadaKawai`]. Its all-pairs shortest paths take time
+/// growing with the cube of the node count; a larger component is laid out
+/// with [`NetworkLayout::ForceDirected`] instead.
+pub const MAX_KAMADA_KAWAI_NODES: usize = 1_000;
+
 /// Layout algorithm for node placement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetworkLayout {
@@ -42,6 +48,9 @@ pub enum NetworkLayout {
     ForceDirected,
     /// Kamada–Kawai stress-based layout.  Produces cleaner results for
     /// small–medium graphs where edge lengths should reflect graph distance.
+    /// A connected component with more than [`MAX_KAMADA_KAWAI_NODES`] nodes
+    /// uses the force-directed layout instead, and rendering adds a
+    /// `network.layout_fallback` warning.
     KamadaKawai,
     /// Nodes evenly spaced on a circle.
     Circle,
@@ -555,14 +564,31 @@ impl NetworkPlot {
         if components.len() == 1 {
             // Single component — run layout directly on the full graph.
             return match self.layout {
-                NetworkLayout::ForceDirected => self.fruchterman_reingold(),
-                NetworkLayout::KamadaKawai => self.kamada_kawai(),
+                NetworkLayout::KamadaKawai if n <= MAX_KAMADA_KAWAI_NODES => self.kamada_kawai(),
+                NetworkLayout::ForceDirected | NetworkLayout::KamadaKawai => {
+                    self.fruchterman_reingold()
+                }
                 _ => unreachable!(),
             };
         }
 
         // Multiple components: lay out each independently, then tile.
         self.layout_component_wise(&components)
+    }
+
+    /// The size of the largest connected component that
+    /// [`NetworkLayout::KamadaKawai`] lays out with the force-directed layout
+    /// instead, because it has more than [`MAX_KAMADA_KAWAI_NODES`] nodes.
+    /// `None` for other layouts or when every component is small enough.
+    pub(crate) fn kamada_kawai_fallback(&self) -> Option<usize> {
+        if self.layout != NetworkLayout::KamadaKawai || self.nodes.len() <= MAX_KAMADA_KAWAI_NODES {
+            return None;
+        }
+        self.connected_components()
+            .iter()
+            .map(Vec::len)
+            .filter(|&n| n > MAX_KAMADA_KAWAI_NODES)
+            .max()
     }
 
     fn circle_layout(&self) -> Vec<(f64, f64)> {
@@ -699,8 +725,12 @@ impl NetworkPlot {
             }
 
             let positions = match self.layout {
-                NetworkLayout::ForceDirected => sub.fruchterman_reingold(),
-                NetworkLayout::KamadaKawai => sub.kamada_kawai(),
+                NetworkLayout::KamadaKawai if comp.len() <= MAX_KAMADA_KAWAI_NODES => {
+                    sub.kamada_kawai()
+                }
+                NetworkLayout::ForceDirected | NetworkLayout::KamadaKawai => {
+                    sub.fruchterman_reingold()
+                }
                 _ => sub.circle_layout(),
             };
 
@@ -1198,5 +1228,38 @@ impl Default for QuadTree {
             count: 0,
             children: Default::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod kamada_kawai_limit_tests {
+    use super::{NetworkLayout, NetworkPlot, MAX_KAMADA_KAWAI_NODES};
+
+    fn chain(n: usize, layout: NetworkLayout) -> NetworkPlot {
+        let mut net = NetworkPlot::new().with_layout(layout);
+        for i in 1..n {
+            net = net.with_edge(format!("n{}", i - 1), format!("n{i}"), 1.0);
+        }
+        net
+    }
+
+    #[test]
+    fn only_components_over_the_limit_fall_back() {
+        let at = chain(MAX_KAMADA_KAWAI_NODES, NetworkLayout::KamadaKawai);
+        assert_eq!(at.kamada_kawai_fallback(), None);
+        let over = chain(MAX_KAMADA_KAWAI_NODES + 1, NetworkLayout::KamadaKawai);
+        assert_eq!(
+            over.kamada_kawai_fallback(),
+            Some(MAX_KAMADA_KAWAI_NODES + 1)
+        );
+        // Many small components add up past the limit but none is over it.
+        let mut many = NetworkPlot::new().with_layout(NetworkLayout::KamadaKawai);
+        for i in 0..2 * MAX_KAMADA_KAWAI_NODES {
+            many = many.with_edge(format!("a{i}"), format!("b{i}"), 1.0);
+        }
+        assert_eq!(many.kamada_kawai_fallback(), None);
+        // Other layouts never fall back.
+        let fd = chain(MAX_KAMADA_KAWAI_NODES + 1, NetworkLayout::ForceDirected);
+        assert_eq!(fd.kamada_kawai_fallback(), None);
     }
 }

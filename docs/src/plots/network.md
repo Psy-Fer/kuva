@@ -126,7 +126,7 @@ let net = NetworkPlot::new()
 | Layout | Method | Description |
 |--------|--------|-------------|
 | Force-directed | `NetworkLayout::ForceDirected` (default) | Fruchterman-Reingold: connected nodes attract, all nodes repel. Best for most graphs. Uses Barnes-Hut approximation for n > 256. |
-| Kamada-Kawai | `NetworkLayout::KamadaKawai` | Stress-based: Euclidean distances reflect graph-theoretic distances. Better for small-medium graphs. |
+| Kamada-Kawai | `NetworkLayout::KamadaKawai` | Stress-based: Euclidean distances reflect graph-theoretic distances. Better for small-medium graphs. Its cost grows with the cube of the node count, so a connected component of more than 1,000 nodes (`MAX_KAMADA_KAWAI_NODES`) is laid out force-directed instead, with a `network.layout_fallback` warning. |
 | Circle | `NetworkLayout::Circle` | Nodes evenly spaced on a circle. Deterministic and clean for small/medium graphs. |
 
 User-supplied positions can pin individual nodes with `.with_node_position(label, x, y)` in normalised `[0, 1]` space; unpinned nodes are placed by the layout algorithm.
@@ -199,7 +199,7 @@ BAX	0	0	0
 | `--weight-col <COL>` | — | Edge weight column |
 | `--group-col <COL>` | — | Node group column for colouring |
 | `--directed` | off | Draw arrowheads on edges |
-| `--layout <ALG>` | `force` | Layout algorithm: `force`, `kk` (Kamada-Kawai), or `circle` |
+| `--layout <ALG>` | `force` | Layout algorithm: `force`, `kk` (Kamada-Kawai, up to 1,000 nodes per connected component), or `circle` |
 | `--node-radius <PX>` | `8.0` | Node circle radius in pixels |
 | `--opacity <F>` | `0.6` | Edge opacity |
 | `--labels` | off | Show node labels |
