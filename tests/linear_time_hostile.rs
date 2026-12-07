@@ -8,6 +8,7 @@ mod hostile;
 use kuva::backend::svg::SvgBackend;
 use kuva::plot::logo::{Alphabet, SequenceLogo};
 use kuva::plot::roc::compute_group;
+use kuva::plot::sankey::{SankeyAlluvium, SankeyNodeOrder, SankeyPlot};
 use kuva::plot::{BoxPlot, NetworkLayout, NetworkPlot, ScatterPlot, StripPlot, ViolinPlot};
 use kuva::plot::{Clustermap, GanttPlot, MosaicPlot, RocGroup, SurvivalPlot};
 use kuva::render::color::Color;
@@ -417,4 +418,113 @@ fn kamada_kawai_with_a_large_component() {
         net.compute_positions()
     });
     assert_eq!(positions.len(), 2_500);
+}
+
+fn sankey_scene(sankey: SankeyPlot) -> Scene {
+    let plots = vec![Plot::Sankey(sankey)];
+    let layout = Layout::auto_from_plots(&plots);
+    render_multiple(plots, layout)
+}
+
+fn warning_codes(scene: &Scene) -> Vec<&'static str> {
+    scene.warnings.iter().map(|w| w.code).collect()
+}
+
+#[test]
+fn sankey_crossing_reduction_with_many_nodes() {
+    // The ordering search built n x n distance tables and took time growing
+    // with n^3 (6,000 nodes: 290 MB per table and about 2 x 10^11 steps). Over
+    // the node limit, nodes keep input order and rendering warns.
+    for order in [
+        SankeyNodeOrder::CrossingReduction,
+        SankeyNodeOrder::Neighbornet,
+    ] {
+        let scene = hostile::bounded(64 << 20, move || {
+            let mut s = SankeyPlot::new().with_node_order(order);
+            for i in 0..3_000 {
+                s = s.with_link(format!("a{i}"), format!("b{i}"), 1.0);
+            }
+            sankey_scene(s)
+        });
+        assert_eq!(warning_codes(&scene), ["sankey.order_skipped"]);
+        assert!(scene.warnings[0].message.contains("6000 nodes"));
+
+        let scene = hostile::bounded(64 << 20, move || {
+            let mut s = SankeyPlot::new().with_node_order(order);
+            for i in 0..2_000 {
+                s = s.with_alluvium([format!("a{i}"), format!("b{i}"), format!("c{i}")], 1.0);
+            }
+            sankey_scene(s)
+        });
+        assert_eq!(warning_codes(&scene), ["sankey.order_skipped"]);
+    }
+}
+
+#[test]
+fn sankey_crossing_reduction_just_under_the_node_limit() {
+    // 495 nodes in 3 columns with 400,000 links. The barycentre sort walked
+    // every link in each comparison (about 10^10 steps here), and the 2-opt
+    // passes had no cap.
+    let scene = hostile::bounded(64 << 20, || {
+        let mut s = SankeyPlot::new().with_crossing_reduction();
+        for i in 0..2_000usize {
+            let (a, b, c) = (i % 165, (i * 7 + 3) % 165, (i * 13 + 1) % 165);
+            s = s
+                .with_link(format!("a{a}"), format!("b{b}"), 1.0 + (i % 5) as f64)
+                .with_link(format!("b{b}"), format!("c{c}"), 1.0 + (i % 3) as f64);
+        }
+        assert_eq!(s.nodes.len(), 495);
+        // Repeat the links directly; the builder merges nothing.
+        let base = s.links.clone();
+        while s.links.len() < 400_000 {
+            s.links.extend_from_slice(&base);
+        }
+        sankey_scene(s)
+    });
+    assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+}
+
+#[test]
+fn sankey_crossing_reduction_with_many_alluvia() {
+    // Every rotation of the node cycle scored every alluvium: 300 rotations x
+    // 300,000 cells here, about 100 s in a debug build. Now the rotations
+    // scored are limited by a work budget, and rendering warns.
+    let scene = hostile::bounded(64 << 20, || {
+        let mut s = SankeyPlot::new().with_crossing_reduction();
+        for i in 0..300usize {
+            s = s.with_alluvium(
+                [
+                    format!("a{}", i % 100),
+                    format!("b{}", (i * 7) % 100),
+                    format!("c{}", (i * 13) % 100),
+                ],
+                1.0,
+            );
+        }
+        // Repeat the alluvia directly; the builder merges nothing.
+        let base = s.alluvia.clone();
+        for k in 0..333 {
+            s.alluvia.extend(base.iter().map(|a| SankeyAlluvium {
+                nodes: a.nodes.clone(),
+                value: 1.0 + (k % 4) as f64,
+            }));
+        }
+        assert_eq!(s.nodes.len(), 300);
+        sankey_scene(s)
+    });
+    assert_eq!(warning_codes(&scene), ["sankey.order_partial"]);
+
+    // Over the cell limit (3 axes x 700,000 alluvia), ordering is skipped.
+    let scene = hostile::bounded(64 << 20, || {
+        let mut s = SankeyPlot::new()
+            .with_crossing_reduction()
+            .with_alluvium(["a", "b", "c"], 1.0);
+        let one = s.alluvia[0].clone();
+        s.alluvia = vec![one; 700_000];
+        sankey_scene(s)
+    });
+    assert_eq!(warning_codes(&scene), ["sankey.order_skipped"]);
+    assert!(scene.warnings[0]
+        .message
+        .contains("2100000 axis x alluvium cells"));
 }

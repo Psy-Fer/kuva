@@ -196,6 +196,16 @@ Internally, the algorithm:
 
 **Lode stacking within nodes:** when multiple ribbons enter or leave a single node (e.g. T CELL and B CELL both flowing into cluster "4"), the ribbon segments are stacked inside that node in the same top-to-bottom order as their sources in the adjacent column. This prevents unnecessary criss-crossing at the node boundary.
 
+### Limits
+
+The search uses a node-by-node distance table and takes time growing with about the cube of the node count, so it has limits:
+
+- A diagram with more than 500 nodes (`MAX_CROSSING_REDUCTION_NODES`), or an alluvial diagram with more than 2,000,000 axes times alluvia (`MAX_CROSSING_REDUCTION_CELLS`), keeps input order. Rendering adds a `sankey.order_skipped` warning, which the CLI prints.
+- Step 3 scores at most 2,000,000 alluvium-axis cells in total. When trying every rotation would cost more (many nodes and many alluvia), only some evenly spaced rotations are scored and rendering adds a `sankey.order_partial` warning.
+- The 2-opt search stops after a fixed amount of work, which only very large diagrams reach.
+
+Below these limits the result is the same as before the limits were added.
+
 ### Ordering modes
 
 | Method | Behaviour |

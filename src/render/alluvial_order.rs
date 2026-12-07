@@ -6,6 +6,26 @@ const MATRIX_INIT: f64 = 1.0e6;
 const SAME_SIDE_MATRIX_INIT: f64 = 1.0e6;
 const WEIGHT_SCALAR: f64 = 5.0e5;
 
+/// Most 2-opt move evaluations (passes times n^2) one tour search may make.
+/// A pass costs about n^2 evaluations and the number of passes isn't bounded
+/// by anything but convergence, so this caps the search independently of
+/// floating-point behaviour. Small diagrams converge long before it.
+const TWO_OPT_WORK: usize = 50_000_000;
+
+/// Most alluvium-axis cells (rotations times axes times alluvia) the rotation
+/// scan evaluates. Each rotation of the node cycle costs one crossing
+/// objective over every alluvium on every axis.
+const ROTATION_WORK: usize = 2_000_000;
+
+/// How many rotations of a node cycle of length `cycle_len` the alluvium path
+/// scans, given `n_axes` axes and `n_alluvia` alluvia. Every rotation when the
+/// work fits in [`ROTATION_WORK`], otherwise as many as fit (at least one),
+/// spread evenly over the cycle.
+pub(crate) fn rotations_to_scan(cycle_len: usize, n_axes: usize, n_alluvia: usize) -> usize {
+    let per_rotation = n_axes.saturating_mul(n_alluvia).max(1);
+    (ROTATION_WORK / per_rotation).clamp(1, cycle_len.max(1))
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct SankeyOrderingResult {
     pub col: Vec<usize>,
@@ -216,6 +236,49 @@ fn axis_nodes_from_cycle(cycle: &[usize], col_orig: &[usize], n_axes: usize) -> 
     out
 }
 
+/// Weighted mean position, on column `other`, of each node in `members`'s
+/// link partners there, indexed by node id (its own position when it has no
+/// such links). One pass over the links, where computing it inside the sort
+/// comparator walked every link for every comparison.
+fn barycentres(
+    members: &[usize],
+    other: usize,
+    pos: &[usize],
+    col_orig: &[usize],
+    links: &[SankeyLink],
+    link_ids: &[usize],
+) -> Vec<f64> {
+    let n = col_orig.len();
+    let mut in_members = vec![false; n];
+    for &m in members {
+        in_members[m] = true;
+    }
+    let mut sum = vec![0.0_f64; n];
+    let mut weight = vec![0.0_f64; n];
+    // Same order of additions per node as the old per-node loop: links in
+    // order, the target side checked before the source side. `link_ids` holds
+    // the links between this column and `other`, the only ones that count.
+    for link in link_ids.iter().map(|&i| &links[i]) {
+        if in_members[link.target] && col_orig[link.source] == other {
+            sum[link.target] += pos[link.source] as f64 * link.value;
+            weight[link.target] += link.value;
+        }
+        if in_members[link.source] && col_orig[link.target] == other {
+            sum[link.source] += pos[link.target] as f64 * link.value;
+            weight[link.source] += link.value;
+        }
+    }
+    (0..n)
+        .map(|i| {
+            if weight[i] > 0.0 {
+                sum[i] / weight[i]
+            } else {
+                pos[i] as f64
+            }
+        })
+        .collect()
+}
+
 fn barycentric_refine_links(
     mut nodes_in_axis: Vec<Vec<usize>>,
     col_orig: &[usize],
@@ -224,60 +287,44 @@ fn barycentric_refine_links(
     if nodes_in_axis.len() <= 1 {
         return nodes_in_axis;
     }
+    // between[c]: links joining columns c and c + 1, in input order.
+    let mut between = vec![Vec::new(); nodes_in_axis.len()];
+    for (i, link) in links.iter().enumerate() {
+        let (a, b) = (col_orig[link.source], col_orig[link.target]);
+        if a.abs_diff(b) == 1 {
+            between[a.min(b)].push(i);
+        }
+    }
     for _ in 0..4 {
         let pos = build_node_positions(&nodes_in_axis, col_orig.len());
         #[allow(clippy::needless_range_loop)]
         for axis in 1..nodes_in_axis.len() {
             let prev = axis - 1;
-            nodes_in_axis[axis].sort_by(|&a, &b| {
-                let bary = |node: usize| {
-                    let mut weighted_sum = 0.0;
-                    let mut weight_total = 0.0;
-                    for link in links {
-                        if link.target == node && col_orig[link.source] == prev {
-                            weighted_sum += pos[link.source] as f64 * link.value;
-                            weight_total += link.value;
-                        }
-                        if link.source == node && col_orig[link.target] == prev {
-                            weighted_sum += pos[link.target] as f64 * link.value;
-                            weight_total += link.value;
-                        }
-                    }
-                    if weight_total > 0.0 {
-                        weighted_sum / weight_total
-                    } else {
-                        pos[node] as f64
-                    }
-                };
-                bary(a).total_cmp(&bary(b)).then(pos[a].cmp(&pos[b]))
-            });
+            let bary = barycentres(
+                &nodes_in_axis[axis],
+                prev,
+                &pos,
+                col_orig,
+                links,
+                &between[prev],
+            );
+            nodes_in_axis[axis]
+                .sort_by(|&a, &b| bary[a].total_cmp(&bary[b]).then(pos[a].cmp(&pos[b])));
         }
 
         let pos = build_node_positions(&nodes_in_axis, col_orig.len());
         for axis in (0..nodes_in_axis.len() - 1).rev() {
             let next = axis + 1;
-            nodes_in_axis[axis].sort_by(|&a, &b| {
-                let bary = |node: usize| {
-                    let mut weighted_sum = 0.0;
-                    let mut weight_total = 0.0;
-                    for link in links {
-                        if link.source == node && col_orig[link.target] == next {
-                            weighted_sum += pos[link.target] as f64 * link.value;
-                            weight_total += link.value;
-                        }
-                        if link.target == node && col_orig[link.source] == next {
-                            weighted_sum += pos[link.source] as f64 * link.value;
-                            weight_total += link.value;
-                        }
-                    }
-                    if weight_total > 0.0 {
-                        weighted_sum / weight_total
-                    } else {
-                        pos[node] as f64
-                    }
-                };
-                bary(a).total_cmp(&bary(b)).then(pos[a].cmp(&pos[b]))
-            });
+            let bary = barycentres(
+                &nodes_in_axis[axis],
+                next,
+                &pos,
+                col_orig,
+                links,
+                &between[axis],
+            );
+            nodes_in_axis[axis]
+                .sort_by(|&a, &b| bary[a].total_cmp(&bary[b]).then(pos[a].cmp(&pos[b])));
         }
     }
     nodes_in_axis
@@ -622,7 +669,8 @@ fn two_opt_best_improvement(mut cycle: Vec<usize>, mat: &[Vec<f64>]) -> Vec<usiz
         return cycle;
     }
     let n = cycle.len();
-    loop {
+    let max_passes = (TWO_OPT_WORK / n.saturating_mul(n)).max(1);
+    for _ in 0..max_passes {
         let mut swaps = 0usize;
         let mut swap1 = 0usize;
         let mut swap2 = 0usize;
@@ -742,12 +790,10 @@ fn make_lode_y_by_axis(
             column_order[axis_pos - 1]
         };
         let mut order: Vec<usize> = (0..n_rows).collect();
-        order.sort_by(|&a, &b| {
-            pos_on(a, axis)
-                .cmp(&pos_on(b, axis))
-                .then(pos_on(a, tiebreak_axis).cmp(&pos_on(b, tiebreak_axis)))
-                .then(a.cmp(&b))
-        });
+        let keys: Vec<(usize, usize)> = (0..n_rows)
+            .map(|row| (pos_on(row, axis), pos_on(row, tiebreak_axis)))
+            .collect();
+        order.sort_by(|&a, &b| keys[a].cmp(&keys[b]).then(a.cmp(&b)));
         let mut cum = 0.0;
         for row_idx in order {
             cum += alluvia[row_idx].value;
@@ -843,7 +889,15 @@ pub(crate) fn optimize_sankey_alluvial_order(
     // within each column is optimised by scanning all rotations of the TSP cycle.
     let fixed_column_order: Vec<usize> = (0..n_axes).collect();
 
-    for k in 0..node_cycle.len() {
+    let cycle_len = node_cycle.len();
+    let n_rotations = if cycle_len == 0 {
+        0
+    } else {
+        rotations_to_scan(cycle_len, n_axes, alluvia.len())
+    };
+    for i in 0..n_rotations {
+        // Every rotation when they all fit, otherwise evenly spaced ones.
+        let k = i * cycle_len / n_rotations;
         let rotated_nodes = rotate_left(&node_cycle, k);
         let axis_nodes = axis_nodes_from_cycle(&rotated_nodes, col_orig, n_axes);
 

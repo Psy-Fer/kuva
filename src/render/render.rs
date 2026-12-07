@@ -16341,7 +16341,43 @@ fn add_sankey(sankey: &SankeyPlot, scene: &mut Scene, computed: &ComputedLayout)
     for i in 0..n {
         nodes_in_col[col[i]].push(i);
     }
-    if sankey.node_order != SankeyNodeOrder::Input {
+    let order_cells = n_cols.saturating_mul(sankey.alluvia.len());
+    let skip_order = sankey.node_order != SankeyNodeOrder::Input
+        && (n > crate::plot::sankey::MAX_CROSSING_REDUCTION_NODES
+            || order_cells > crate::plot::sankey::MAX_CROSSING_REDUCTION_CELLS);
+    if skip_order {
+        let reason = if n > crate::plot::sankey::MAX_CROSSING_REDUCTION_NODES {
+            format!(
+                "it has {n} nodes, more than the {}",
+                crate::plot::sankey::MAX_CROSSING_REDUCTION_NODES
+            )
+        } else {
+            format!(
+                "it has {order_cells} axis x alluvium cells, more than the {}",
+                crate::plot::sankey::MAX_CROSSING_REDUCTION_CELLS
+            )
+        };
+        scene.warn(
+            "sankey.order_skipped",
+            format!(
+                "Sankey crossing reduction was skipped because {reason}; nodes keep input order"
+            ),
+        );
+    }
+    if sankey.node_order != SankeyNodeOrder::Input && !skip_order {
+        if !sankey.alluvia.is_empty() {
+            let tried =
+                crate::render::alluvial_order::rotations_to_scan(n, n_cols, sankey.alluvia.len());
+            if tried < n {
+                scene.warn(
+                    "sankey.order_partial",
+                    format!(
+                        "Sankey crossing reduction scored {tried} of {n} candidate orderings \
+                         to stay within its work limit"
+                    ),
+                );
+            }
+        }
         let node_sort_keys: Vec<String> = if let Some(axis_names) = sankey.axis_names.as_ref() {
             sankey
                 .nodes

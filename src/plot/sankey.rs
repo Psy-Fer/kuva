@@ -11,6 +11,17 @@ pub enum SankeyLinkColor {
     PerLink,
 }
 
+/// Most nodes a Sankey diagram may have for [`SankeyNodeOrder::CrossingReduction`]
+/// to run. The ordering search uses an n x n distance table and time growing
+/// with about the cube of the node count; a larger diagram keeps input order.
+pub const MAX_CROSSING_REDUCTION_NODES: usize = 500;
+
+/// Most cells (axes times alluvia) an alluvial diagram may have for
+/// [`SankeyNodeOrder::CrossingReduction`] to run. Each candidate ordering is
+/// scored over every alluvium on every axis; a larger diagram keeps input
+/// order.
+pub const MAX_CROSSING_REDUCTION_CELLS: usize = 2_000_000;
+
 /// How nodes are ordered within each Sankey column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SankeyNodeOrder {
@@ -18,6 +29,13 @@ pub enum SankeyNodeOrder {
     Input,
     /// Reduce weighted link crossings using a wompwomp-style TSP cycle and
     /// Fenwick-scored objective evaluation.
+    ///
+    /// A diagram with more than [`MAX_CROSSING_REDUCTION_NODES`] nodes, or an
+    /// alluvial diagram with more than [`MAX_CROSSING_REDUCTION_CELLS`] axes
+    /// times alluvia, keeps input order, and rendering adds a
+    /// `sankey.order_skipped` warning. When scoring every rotation of the node
+    /// cycle would cost too much, only some evenly spaced rotations are scored
+    /// and rendering adds a `sankey.order_partial` warning.
     CrossingReduction,
     /// Same as [`CrossingReduction`](Self::CrossingReduction). Kept so existing code and CLI
     /// commands still work. It used to try an external Python NeighborNet backend; that was
