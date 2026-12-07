@@ -714,11 +714,108 @@ fn from_parquet_projected<R>(reader: R, project: &[ColSpec]) -> Result<DataTable
 where
     R: parquet::file::reader::ChunkReader + 'static,
 {
-    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    from_parquet_limited(reader, project, ParquetLimits::DEFAULT)
+}
+
+/// Most cells (rows times selected columns) read from a parquet file.
+#[cfg(feature = "parquet")]
+pub(crate) const PARQUET_CELL_LIMIT: u64 = 100_000_000;
+
+/// Most bytes of cell text read from a parquet file, counted after each value
+/// is turned into a string.
+#[cfg(feature = "parquet")]
+pub(crate) const PARQUET_TEXT_LIMIT: u64 = 2 << 30;
+
+/// Upper bounds on what a parquet read may turn into strings. A parquet file
+/// declares its own row count, and run-length or dictionary encoding can
+/// describe millions of rows in a few bytes, so file size alone doesn't bound
+/// memory use the way it does for CSV.
+///
+/// Known hole: the parquet crate allocates each page's declared uncompressed
+/// size (up to 2 GiB, an i32 in the page header) before kuva sees any rows, so
+/// one crafted page can still cost that much memory briefly.
+#[cfg(feature = "parquet")]
+#[derive(Debug, Clone, Copy)]
+struct ParquetLimits {
+    cells: u64,
+    text_bytes: u64,
+}
+
+#[cfg(feature = "parquet")]
+impl ParquetLimits {
+    const DEFAULT: Self = Self {
+        cells: PARQUET_CELL_LIMIT,
+        text_bytes: PARQUET_TEXT_LIMIT,
+    };
+
+    /// `what` is "declares" for the up-front check and "has at least" for the
+    /// running total.
+    fn too_many_cells(&self, what: &str, rows: u64, cols: usize) -> String {
+        format!(
+            "parquet input {what} {rows} rows x {cols} selected columns, over the {} cell \
+             limit. Select fewer columns, or filter or aggregate the data first.",
+            self.cells
+        )
+    }
+}
+
+/// Open a parquet reader that returns string columns as Utf8View. For
+/// dictionary-encoded pages the views point into the dictionary buffer, so a
+/// batch of repeated long strings costs 16 bytes per row instead of one copy
+/// of the string per row.
+#[cfg(feature = "parquet")]
+fn parquet_reader_builder<R>(
+    reader: R,
+) -> Result<parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder<R>, String>
+where
+    R: parquet::file::reader::ChunkReader + 'static,
+{
+    use parquet::arrow::arrow_reader::{
+        ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
+    };
+
+    let file_meta = ArrowReaderMetadata::load(&reader, ArrowReaderOptions::new())
+        .map_err(|e| format!("Cannot open parquet: {e}"))?;
+    let view_schema = std::sync::Arc::new(arrow_schema::Schema::new_with_metadata(
+        file_meta
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| match f.data_type() {
+                arrow_schema::DataType::Utf8 | arrow_schema::DataType::LargeUtf8 => {
+                    std::sync::Arc::new(
+                        f.as_ref()
+                            .clone()
+                            .with_data_type(arrow_schema::DataType::Utf8View),
+                    )
+                }
+                _ => f.clone(),
+            })
+            .collect::<Vec<_>>(),
+        file_meta.schema().metadata().clone(),
+    ));
+    let meta = ArrowReaderMetadata::try_new(
+        file_meta.metadata().clone(),
+        ArrowReaderOptions::new().with_schema(view_schema),
+    )
+    .map_err(|e| format!("Cannot open parquet: {e}"))?;
+    Ok(ParquetRecordBatchReaderBuilder::new_with_metadata(
+        reader, meta,
+    ))
+}
+
+#[cfg(feature = "parquet")]
+fn from_parquet_limited<R>(
+    reader: R,
+    project: &[ColSpec],
+    limits: ParquetLimits,
+) -> Result<DataTable, String>
+where
+    R: parquet::file::reader::ChunkReader + 'static,
+{
     use parquet::arrow::ProjectionMask;
 
-    let builder = ParquetRecordBatchReaderBuilder::try_new(reader)
-        .map_err(|e| format!("Cannot open parquet: {e}"))?;
+    let builder = parquet_reader_builder(reader)?;
 
     let arrow_schema = builder.schema().clone();
     let parquet_schema = builder.parquet_schema().clone();
@@ -809,6 +906,20 @@ where
         (col_indices, header)
     };
 
+    // Fast path: the reader reads each row group's declared row count, so a
+    // file that declares too many rows is refused before anything is decoded.
+    let declared_rows = builder
+        .metadata()
+        .row_groups()
+        .iter()
+        .fold(0u64, |acc, rg| {
+            acc.saturating_add(u64::try_from(rg.num_rows()).unwrap_or(0))
+        });
+    let n_cols = col_indices.len().max(1);
+    if declared_rows.saturating_mul(n_cols as u64) > limits.cells {
+        return Err(limits.too_many_cells("declares", declared_rows, n_cols));
+    }
+
     let mask = ProjectionMask::roots(&parquet_schema, col_indices);
 
     let batch_reader = builder
@@ -817,29 +928,107 @@ where
         .build()
         .map_err(|e| format!("Cannot build parquet reader: {e}"))?;
 
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    for batch_result in batch_reader {
-        let batch = batch_result.map_err(|e| format!("Failed to read parquet batch: {e}"))?;
-        let n_rows = batch.num_rows();
-        let n_cols = batch.num_columns();
-        // Convert each projected column to strings, then transpose into rows.
-        let col_strs: Vec<Vec<String>> = (0..n_cols)
-            .map(|ci| {
-                let col = batch.column(ci);
-                (0..n_rows)
-                    .map(|ri| arrow_value_to_string(col.as_ref(), ri))
-                    .collect()
-            })
-            .collect();
-        for ri in 0..n_rows {
-            rows.push(col_strs.iter().map(|c| c[ri].clone()).collect());
-        }
-    }
+    let rows = collect_parquet_rows(batch_reader, limits)?;
 
     Ok(DataTable {
         header: Some(header),
         rows,
     })
+}
+
+/// Turn every batch into rows of strings, keeping running totals of cells and
+/// text bytes so a file whose metadata under-reports its size still stops at
+/// the limits.
+#[cfg(feature = "parquet")]
+fn collect_parquet_rows<I>(batches: I, limits: ParquetLimits) -> Result<Vec<Vec<String>>, String>
+where
+    I: IntoIterator<Item = Result<arrow_array::RecordBatch, arrow_schema::ArrowError>>,
+{
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut cells: u64 = 0;
+    let mut text: u64 = 0;
+    for batch_result in batches {
+        let batch = batch_result.map_err(|e| format!("Failed to read parquet batch: {e}"))?;
+        let n_rows = batch.num_rows();
+        let n_cols = batch.num_columns();
+        cells = cells.saturating_add((n_rows as u64).saturating_mul(n_cols.max(1) as u64));
+        if cells > limits.cells {
+            return Err(limits.too_many_cells(
+                "has at least",
+                cells / n_cols.max(1) as u64,
+                n_cols.max(1),
+            ));
+        }
+        rows.reserve(n_rows);
+        for ri in 0..n_rows {
+            let mut row = Vec::with_capacity(n_cols);
+            for ci in 0..n_cols {
+                let col = batch.column(ci).as_ref();
+                text = text.saturating_add(arrow_value_len(col, ri) as u64);
+                if text > limits.text_bytes {
+                    return Err(format!(
+                        "parquet input has more than {} bytes of cell text, over the limit. \
+                         Select fewer columns, or filter or aggregate the data first.",
+                        limits.text_bytes
+                    ));
+                }
+                row.push(arrow_value_to_string(col, ri));
+            }
+            rows.push(row);
+        }
+    }
+    Ok(rows)
+}
+
+/// Byte length of a string cell without copying it, so the text limit is
+/// checked before the string is allocated. Other types format to short
+/// strings and count as 0 here; they are bounded by the cell limit.
+#[cfg(feature = "parquet")]
+fn arrow_value_len(col: &dyn arrow_array::Array, i: usize) -> usize {
+    use arrow_array::*;
+    use arrow_schema::DataType;
+
+    if col.is_null(i) {
+        return 0;
+    }
+    match col.data_type() {
+        DataType::Utf8View => col
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .map_or(0, |a| a.value(i).len()),
+        DataType::Utf8 => col
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .map_or(0, |a| a.value(i).len()),
+        DataType::LargeUtf8 => col
+            .as_any()
+            .downcast_ref::<LargeStringArray>()
+            .map_or(0, |a| a.value(i).len()),
+        DataType::Dictionary(key_dt, _) => {
+            macro_rules! dict_len {
+                ($K:ty) => {
+                    col.as_any()
+                        .downcast_ref::<DictionaryArray<$K>>()
+                        .filter(|d| !d.keys().is_null(i))
+                        .map_or(0, |d| {
+                            arrow_value_len(d.values().as_ref(), d.keys().value(i) as usize)
+                        })
+                };
+            }
+            match key_dt.as_ref() {
+                DataType::Int8 => dict_len!(types::Int8Type),
+                DataType::Int16 => dict_len!(types::Int16Type),
+                DataType::Int32 => dict_len!(types::Int32Type),
+                DataType::Int64 => dict_len!(types::Int64Type),
+                DataType::UInt8 => dict_len!(types::UInt8Type),
+                DataType::UInt16 => dict_len!(types::UInt16Type),
+                DataType::UInt32 => dict_len!(types::UInt32Type),
+                DataType::UInt64 => dict_len!(types::UInt64Type),
+                _ => 0,
+            }
+        }
+        _ => 0,
+    }
 }
 
 #[cfg(feature = "parquet")]
@@ -884,6 +1073,11 @@ fn arrow_value_to_string(col: &dyn arrow_array::Array, i: usize) -> String {
         DataType::LargeUtf8 => col
             .as_any()
             .downcast_ref::<LargeStringArray>()
+            .map(|a| a.value(i).to_string())
+            .unwrap_or_default(),
+        DataType::Utf8View => col
+            .as_any()
+            .downcast_ref::<StringViewArray>()
             .map(|a| a.value(i).to_string())
             .unwrap_or_default(),
         DataType::Date32 => col
@@ -1472,6 +1666,114 @@ mod tests {
             b,
             vec![99.0],
             "col 'b' returned a's value — on-disk order bug"
+        );
+    }
+
+    /// A parquet file with `rows` rows of one int column `n` and one string
+    /// column `s` holding `text` in every row. The writer dictionary-encodes
+    /// the repeated string, so the file stays small however long `text` is.
+    fn make_repeated_parquet(rows: usize, text: &str) -> Vec<u8> {
+        use arrow_array::{Int64Array, RecordBatch, StringArray};
+        use arrow_schema::{DataType, Field, Schema};
+        use parquet::arrow::ArrowWriter;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("n", DataType::Int64, false),
+            Field::new("s", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from_iter_values(0..rows as i64)),
+                Arc::new(StringArray::from_iter_values(std::iter::repeat_n(
+                    text, rows,
+                ))),
+            ],
+        )
+        .unwrap();
+        let mut buf = Vec::new();
+        let mut writer = ArrowWriter::try_new(&mut buf, schema, None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        buf
+    }
+
+    const SMALL: ParquetLimits = ParquetLimits {
+        cells: 1_000,
+        text_bytes: 10_000,
+    };
+
+    #[test]
+    fn parquet_under_limits_loads() {
+        let bytes = make_repeated_parquet(100, "ab");
+        let table = from_parquet_limited(bytes::Bytes::from(bytes), &[], SMALL).unwrap();
+        assert_eq!(table.header, Some(vec!["n".to_string(), "s".to_string()]));
+        assert_eq!(table.rows.len(), 100);
+        assert_eq!(table.rows[99], vec!["99".to_string(), "ab".to_string()]);
+    }
+
+    #[test]
+    fn parquet_declared_rows_over_cell_limit_is_refused() {
+        // 600 rows x 2 columns = 1,200 cells, over the 1,000 limit.
+        let bytes = make_repeated_parquet(600, "ab");
+        let err = from_parquet_limited(bytes::Bytes::from(bytes.clone()), &[], SMALL).unwrap_err();
+        assert!(err.contains("declares 600 rows x 2"), "{err}");
+        assert!(err.contains("1000 cell limit"), "{err}");
+        // Projecting one column halves the cell count, which then fits.
+        let table = from_parquet_limited(
+            bytes::Bytes::from(bytes),
+            &[ColSpec::Name("n".to_string())],
+            SMALL,
+        )
+        .unwrap();
+        assert_eq!(table.rows.len(), 600);
+    }
+
+    /// The running total stops a read even when nothing was checked up front,
+    /// as for a file whose metadata under-reports its rows.
+    #[test]
+    fn parquet_running_cell_total_stops_the_read() {
+        let bytes = make_repeated_parquet(600, "ab");
+        let reader = parquet_reader_builder(bytes::Bytes::from(bytes))
+            .unwrap()
+            .with_batch_size(100)
+            .build()
+            .unwrap();
+        let err = collect_parquet_rows(reader, SMALL).unwrap_err();
+        assert!(err.contains("has at least 600 rows x 2"), "{err}");
+    }
+
+    #[test]
+    fn parquet_text_limit_stops_the_read() {
+        // 100 rows x 2 columns is under the cell limit, but 100 x 200 bytes of
+        // text is over the 10,000 byte limit.
+        let text = "x".repeat(200);
+        let bytes = make_repeated_parquet(100, &text);
+        let err = from_parquet_limited(bytes::Bytes::from(bytes), &[], SMALL).unwrap_err();
+        assert!(err.contains("10000 bytes of cell text"), "{err}");
+    }
+
+    /// A dictionary-encoded string repeated in every row is read as views into
+    /// the dictionary, not copied per row inside the batch.
+    #[test]
+    fn parquet_repeated_strings_are_not_copied_per_row() {
+        let rows = 4_096;
+        let text = "x".repeat(10_000);
+        let bytes = make_repeated_parquet(rows, &text);
+        assert!(bytes.len() < 200_000, "file is {} bytes", bytes.len());
+        let mut reader = parquet_reader_builder(bytes::Bytes::from(bytes))
+            .unwrap()
+            .with_batch_size(rows)
+            .build()
+            .unwrap();
+        let batch = reader.next().unwrap().unwrap();
+        assert_eq!(batch.num_rows(), rows);
+        // Copied per row this would be about 41 MB.
+        let mem = batch.column(1).get_array_memory_size();
+        assert!(mem < 1_000_000, "string column holds {mem} bytes");
+        assert_eq!(
+            arrow_value_to_string(batch.column(1).as_ref(), rows - 1),
+            text
         );
     }
 }

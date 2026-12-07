@@ -47,6 +47,7 @@ A few inputs are refused outright rather than drawn differently:
 
 - **PNG size.** The PNG backend draws at most `MAX_RASTER_PIXELS` (2^28, about 16,384 x 16,384) pixels after scaling. A larger image is an `Err` from `RasterBackend::render_scene` and the one-call PNG helpers, and an error message from the CLI. Use a smaller `--width`/`--height` or `--scale`, or SVG output.
 - **CLI matrices.** A heatmap or clustermap input, and the matrix pivoted from long-format input (`heatmap --long-format`, `rose --group-by`, `surface3d`), may have at most 1,000,000 cells.
+- **CLI parquet input.** A parquet file may give at most 100,000,000 cells (rows times selected columns) and 2 GiB of cell text. A parquet file declares its own row count, and its encodings can describe millions of rows in a few bytes, so a small file can expand to far more data than its size suggests. See [Parquet input](../cli/index.md#parquet-input).
 - **Fonts.** Collections over 1,024 faces, or listing a face twice, fail to register. See [Fonts](./fonts.md#limits).
 
 Some older checks still print straight to stderr instead of recording a warning: heatmap bin edges that don't fit the data, sequence logo input problems, `$...$` labels the math typesetter refuses, and a log axis with no positive data. They will move to `Scene::warnings` over time.

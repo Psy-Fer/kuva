@@ -189,6 +189,8 @@ Detection is automatic, no flag needed:
 
 Column selection (`--x`, `--y`, `--value-col`, etc.) works identically to CSV/TSV, by index or header name. Under the hood, only the requested columns are decoded from disk (a projected Arrow read), so memory and time scale with the columns you actually select rather than the full schema, useful for wide parquet files with many unused columns.
 
+A parquet read stops with an error past 100,000,000 cells (rows times selected columns) or 2 GiB of cell text. The row count is checked against the file's metadata before anything is decoded, and again as rows are read. Selecting only the columns you need lowers the cell count. Rows are held as strings, about 100 bytes per cell, so a file near the cell limit can still need around 10 GB of memory.
+
 `--header`, `--no-header`, and `--delimiter` are ignored for parquet input (with a warning) since parquet is self-describing: it always carries its own schema and column names, so there's no header row to skip and no delimiter to guess.
 
 ---
