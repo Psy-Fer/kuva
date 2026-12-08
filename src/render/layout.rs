@@ -3197,6 +3197,8 @@ impl Layout {
     /// Minor ticks on both axes: `n` sub-intervals between major ticks (5 draws
     /// 4 minor marks per gap). An axis given its own count with
     /// [`Layout::with_x_minor_ticks`] / [`Layout::with_y_minor_ticks`] uses that.
+    /// An axis that would get more than 100,000 minor ticks gets none, the same
+    /// limit as for major ticks.
     pub fn with_minor_ticks(mut self, n: u32) -> Self {
         self.minor_ticks = Some(n);
         self

@@ -318,7 +318,7 @@ cat gwas.tsv | kuva manhattan --chr-col chr --pvalue-col pvalue --terminal
 | `--y-label <TEXT>` | — | Y-axis label |
 | `--ticks <N>` | `5` | Hint for number of tick marks |
 | `--x-tick-values <V,V,...>` / `--y-tick-values <V,V,...>` | — | Major ticks exactly at these values, e.g. `20,50,100,200` |
-| `--minor-ticks <N>` | — | Minor ticks on both axes: `N` sub-intervals between major ticks |
+| `--minor-ticks <N>` | — | Minor ticks on both axes: `N` sub-intervals between major ticks. An axis that would get more than 100,000 minor ticks gets none |
 | `--x-minor-ticks <N>` / `--y-minor-ticks <N>` | — | Minor ticks on one axis only (overrides `--minor-ticks` there) |
 | `--minor-grid` | off | Faint grid lines at the minor ticks, on each axis that has them |
 | `--no-grid` | off | Disable background grid |

@@ -450,11 +450,16 @@ pub fn generate_ticks_with_step(min: f64, max: f64, step: f64) -> Vec<f64> {
 /// Generate minor tick positions between each pair of consecutive major ticks.
 /// `subdivisions` is the total number of sub-intervals (e.g. 5 -> 4 minor marks per gap).
 /// Non-finite/reversed gaps and duplicate or endpoint-rounded positions are omitted.
+/// If the positions to visit across all gaps pass `MAX_LINEAR_TICKS` (100,000),
+/// no minor ticks are returned, as with major ticks. Repeated floats are skipped
+/// without being counted, so a huge `subdivisions` over a gap only a few floats
+/// wide still works.
 pub fn generate_minor_ticks(major_ticks: &[f64], subdivisions: u32) -> Vec<f64> {
     if major_ticks.len() < 2 || subdivisions < 2 {
         return Vec::new();
     }
     let mut minor = Vec::new();
+    let mut visited = 0usize;
     for pair in major_ticks.windows(2) {
         let lo = pair[0];
         let hi = pair[1];
@@ -503,6 +508,13 @@ pub fn generate_minor_ticks(major_ticks: &[f64], subdivisions: u32) -> Vec<f64> 
         while k < subdivisions {
             if value >= hi {
                 break;
+            }
+            // Each pass visits a distinct position. Without this bound,
+            // u32::MAX subdivisions of an ordinary gap would visit and keep
+            // about four billion of them.
+            visited += 1;
+            if visited > MAX_LINEAR_TICKS {
+                return Vec::new();
             }
             let rounded = round_tick(value, step, 1e9, lo, hi);
             if rounded.is_finite()
@@ -2342,6 +2354,24 @@ mod tests {
             assert!((actual - expected).abs() <= 4.0 * f64::EPSILON * expected.abs());
         }
         assert_eq!(ticks.len(), 4);
+    }
+
+    #[test]
+    fn minor_ticks_refuse_to_outgrow_the_axis() {
+        // Used to visit and keep about four billion positions.
+        assert!(generate_minor_ticks(&[0.0, 1.0], u32::MAX).is_empty());
+        assert!(generate_minor_ticks(&[0.0, 1.0], 1_000_000).is_empty());
+        // The limit covers all gaps together.
+        let majors: Vec<f64> = (0..=1_000).map(f64::from).collect();
+        assert!(generate_minor_ticks(&majors, 1_000).is_empty());
+        // Up to the limit, every position is kept.
+        let at_limit = MAX_LINEAR_TICKS as u32 + 1;
+        assert_eq!(
+            generate_minor_ticks(&[0.0, 1.0], at_limit).len(),
+            MAX_LINEAR_TICKS
+        );
+        assert!(generate_minor_ticks(&[0.0, 1.0], at_limit + 1).is_empty());
+        assert_eq!(generate_minor_ticks(&majors, 100).len(), 1_000 * 99);
     }
 
     #[test]

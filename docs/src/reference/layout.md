@@ -681,7 +681,7 @@ Wrapping splits at whitespace boundaries. A single word longer than the limit is
 | `.with_y_label(s)` | Y-axis label |
 | `.with_ticks(n)` | Approximate number of tick intervals |
 | `.with_x_tick_values(v)` / `.with_y_tick_values(v)` | Major ticks exactly at these values |
-| `.with_minor_ticks(n)` | Minor ticks on both axes: `n` sub-intervals between major ticks (`5` draws 4 marks per gap; on a log axis ticked at powers of ten, `9` marks 2 to 9 in each decade) |
+| `.with_minor_ticks(n)` | Minor ticks on both axes: `n` sub-intervals between major ticks (`5` draws 4 marks per gap; on a log axis ticked at powers of ten, `9` marks 2 to 9 in each decade). An axis that would get more than 100,000 minor ticks gets none |
 | `.with_x_minor_ticks(n)` / `.with_y_minor_ticks(n)` | Minor ticks on one axis only; overrides `with_minor_ticks` for that axis |
 | `.with_show_minor_grid(bool)` | Faint grid lines at the minor ticks, on each axis that has them |
 | `.with_tick_format(fmt)` | Same `TickFormat` for both axes |
