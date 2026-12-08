@@ -8439,6 +8439,25 @@ pub(crate) fn apply_normalization(data: Vec<Vec<f64>>, norm: &ClustermapNorm) ->
     }
 }
 
+/// Index of the first value in `unique` within 1e-10 of `acc`, or 0 if none
+/// is. `unique` is sorted with NaN last and its neighbours are at least 1e-10
+/// apart, so a binary search finds a window a little wider than 1e-10 and only
+/// the few values in it are checked. A linear search per node made the
+/// dendrogram quadratic in the node count.
+fn dendrogram_stem_rank(unique: &[f64], acc: f64) -> usize {
+    if !acc.is_finite() {
+        // Infinity minus infinity and anything minus NaN are NaN, so nothing
+        // is within 1e-10.
+        return 0;
+    }
+    let start = unique.partition_point(|&u| u < acc - 4e-10);
+    unique[start..]
+        .iter()
+        .take_while(|&&u| u <= acc + 4e-10)
+        .position(|&u| (u - acc).abs() < 1e-10)
+        .map_or(0, |i| start + i)
+}
+
 /// Draw a rectangular-style phylogram dendrogram hanging leftward from the
 /// heatmap (row dendrogram). Root is at the far left, leaves touch the heatmap.
 /// Node x-positions are proportional to accumulated branch lengths (UPGMA distances).
@@ -8511,11 +8530,7 @@ fn draw_row_dendrogram(
         let d_frac = if nodes[id].children.is_empty() {
             1.0
         } else {
-            let rank = internal_unique
-                .iter()
-                .position(|&u| (u - acc_dist[id]).abs() < 1e-10)
-                .unwrap_or(0);
-            rank as f64 / n_int as f64
+            dendrogram_stem_rank(&internal_unique, acc_dist[id]) as f64 / n_int as f64
         };
         hm_x - row_dend_draw_w + d_frac * row_dend_draw_w
     };
@@ -8637,11 +8652,7 @@ fn draw_col_dendrogram(
         let d_frac = if nodes[id].children.is_empty() {
             1.0
         } else {
-            let rank = internal_unique
-                .iter()
-                .position(|&u| (u - acc_dist[id]).abs() < 1e-10)
-                .unwrap_or(0);
-            rank as f64 / n_int as f64
+            dendrogram_stem_rank(&internal_unique, acc_dist[id]) as f64 / n_int as f64
         };
         mt + 5.0 + d_frac * col_dend_draw_h
     };
@@ -8901,7 +8912,10 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
 
     let row_tree: Option<(Vec<crate::plot::phylo::PhyloNode>, usize)> =
         if let Some(ref tree) = cm.row_tree {
-            Some((tree.nodes.clone(), tree.root))
+            // The fields are public, so the nodes may not form a tree. Order
+            // and draw from the same trimmed copy the phylo renderer uses.
+            let proper = crate::plot::phylo::as_proper_tree(tree);
+            Some((proper.nodes, proper.root))
         } else if cm.clusters(true) {
             let dist = euclidean_dist_matrix(&cm.data);
             Some(render_utils::upgma(&row_label_strs, &dist))
@@ -8911,7 +8925,10 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
 
     let col_tree: Option<(Vec<crate::plot::phylo::PhyloNode>, usize)> =
         if let Some(ref tree) = cm.col_tree {
-            Some((tree.nodes.clone(), tree.root))
+            // The fields are public, so the nodes may not form a tree. Order
+            // and draw from the same trimmed copy the phylo renderer uses.
+            let proper = crate::plot::phylo::as_proper_tree(tree);
+            Some((proper.nodes, proper.root))
         } else if cm.clusters(false) {
             let transposed: Vec<Vec<f64>> = (0..n_cols)
                 .map(|j| (0..n_rows).map(|i| cm.data[i][j]).collect())
@@ -26701,4 +26718,78 @@ fn add_gantt_labels(gp: &GanttPlot, scene: &mut Scene, computed: &ComputedLayout
 pub fn render_gantt(gp: GanttPlot, layout: Layout) -> Scene {
     let plots = vec![Plot::Gantt(gp)];
     render_multiple(plots, layout)
+}
+
+#[cfg(test)]
+mod dendrogram_rank_tests {
+    use super::dendrogram_stem_rank;
+    use crate::plot::nan_cmp::NanCmp;
+
+    /// The linear search the binary search replaced.
+    fn linear(unique: &[f64], acc: f64) -> usize {
+        unique
+            .iter()
+            .position(|&u| (u - acc).abs() < 1e-10)
+            .unwrap_or(0)
+    }
+
+    /// Sorted and deduplicated the way the dendrogram drawers do it.
+    fn unique(mut v: Vec<f64>) -> Vec<f64> {
+        v.sort_by(|a, b| a.nan_cmp(b));
+        v.dedup_by(|a, b| (*a - *b).abs() < 1e-10);
+        v
+    }
+
+    #[test]
+    fn matches_the_linear_search() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let special = [
+            0.0,
+            -0.0,
+            1e-10,
+            -1e-10,
+            0.5e-10,
+            1.5e-10,
+            1e6,
+            1e6 + 1e-10,
+            1e10,
+            1e300,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for _ in 0..2_000 {
+            let n = (next() % 40) as usize;
+            let raw: Vec<f64> = (0..n)
+                .map(|_| match next() % 5 {
+                    0 => special[(next() % special.len() as u64) as usize],
+                    // Values on a grid near the 1e-10 match radius.
+                    1 => (next() % 30) as f64 * 0.7e-10,
+                    2 => 1e6 + (next() % 30) as f64 * 0.9e-10,
+                    _ => (next() % 1000) as f64 / 64.0,
+                })
+                .collect();
+            let u = unique(raw.clone());
+            let mut probes = raw;
+            probes.extend(special);
+            probes.extend(u.iter().map(|v| v + 0.99e-10));
+            probes.extend(u.iter().map(|v| v - 0.99e-10));
+            probes.extend(u.iter().map(|v| v + 1.01e-10));
+            for acc in probes {
+                assert_eq!(
+                    dendrogram_stem_rank(&u, acc),
+                    linear(&u, acc),
+                    "{acc:e} in {u:?}"
+                );
+            }
+        }
+    }
 }

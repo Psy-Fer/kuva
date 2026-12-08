@@ -514,6 +514,9 @@ impl Clustermap {
     /// Provide a pre-built row tree instead of auto-clustering.
     ///
     /// The tree's leaf labels must match the row labels set via `with_row_labels`.
+    /// A hand-built tree is trimmed the way the phylo renderer trims it: child
+    /// ids outside `nodes`, children already reached and edges back up the tree
+    /// are dropped, and a root outside `nodes` leaves no rows.
     pub fn with_row_tree(mut self, tree: PhyloTree) -> Self {
         self.row_tree = Some(tree);
         self
@@ -522,6 +525,7 @@ impl Clustermap {
     /// Provide a pre-built column tree instead of auto-clustering.
     ///
     /// The tree's leaf labels must match the column labels set via `with_col_labels`.
+    /// A hand-built tree is trimmed as for [`with_row_tree`](Self::with_row_tree).
     pub fn with_col_tree(mut self, tree: PhyloTree) -> Self {
         self.col_tree = Some(tree);
         self

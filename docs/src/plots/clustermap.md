@@ -262,7 +262,7 @@ let cm = Clustermap::new()
 
 ## Pre-supplied trees
 
-Supply a `PhyloTree` directly with `.with_row_tree()` or `.with_col_tree()` to use a custom topology instead of auto-clustering. The tree's leaf labels must match the row (or column) labels set via `.with_row_labels()` / `.with_col_labels()`.
+Supply a `PhyloTree` directly with `.with_row_tree()` or `.with_col_tree()` to use a custom topology instead of auto-clustering. The tree's leaf labels must match the row (or column) labels set via `.with_row_labels()` / `.with_col_labels()`. A tree built by hand through the public fields is trimmed the same way the phylo renderer trims it: child ids outside `nodes`, children already reached and edges back up the tree are dropped. Only the rows and columns whose labels appear on a leaf of the trimmed tree are drawn.
 
 ```rust,no_run
 # use kuva::prelude::*;
