@@ -137,7 +137,7 @@ pub fn run(args: LineArgs) -> Result<(), String> {
                     .to_string(),
             );
         }
-        let y_col = &y_cols[0];
+        let y_col = y_cols.first().ok_or("no --y column selected")?;
         let groups = table.group_by(&color_by)?;
         let palette = Palette::category10();
         let colors: Vec<String> = (0..groups.len()).map(|i| palette[i].to_string()).collect();
@@ -197,7 +197,7 @@ pub fn run(args: LineArgs) -> Result<(), String> {
             })
             .collect::<Result<Vec<_>, String>>()?
     } else {
-        let y_col = &y_cols[0];
+        let y_col = y_cols.first().ok_or("no --y column selected")?;
         let data = clean(
             read_x_opt(&table, &x_col)?,
             table.col_f64_opt(y_col, &na_set, clamp)?,

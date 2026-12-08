@@ -274,12 +274,12 @@ pub struct AxisArgs {
 
     /// Tick label format for the X axis.
     /// auto (default), int, sci, percent, or fixed:N (e.g. fixed:2 → "3.14").
-    #[arg(long, value_name = "FORMAT")]
+    #[arg(long, value_name = "FORMAT", value_parser = check_tick_format)]
     pub x_tick_format: Option<String>,
 
     /// Tick label format for the Y axis.
     /// auto (default), int, sci, percent, or fixed:N (e.g. fixed:2 → "3.14").
-    #[arg(long, value_name = "FORMAT")]
+    #[arg(long, value_name = "FORMAT", value_parser = check_tick_format)]
     pub y_tick_format: Option<String>,
 
     /// How to handle overlapping x-axis tick labels: allow (default), thin, stagger.
@@ -434,7 +434,7 @@ pub struct Y2AxisArgs {
 
     /// Tick label format for the secondary Y axis.
     /// auto (default), int, sci, percent, or fixed:N (e.g. fixed:2 → "3.14").
-    #[arg(long, value_name = "FORMAT")]
+    #[arg(long, value_name = "FORMAT", value_parser = check_tick_format)]
     pub y2_tick_format: Option<String>,
 }
 
@@ -1282,6 +1282,24 @@ fn parse_label_overlap(s: &str) -> Option<AxisLabelOverlap> {
         "stagger" => Some(AxisLabelOverlap::Stagger),
         _ => None,
     }
+}
+
+/// Reject a `fixed:N` tick format whose N isn't a whole number from 0 to
+/// `MAX_FIXED_DECIMALS`, before anything is read or drawn. Other values pass
+/// through unchanged; `parse_tick_format` ignores ones it doesn't know.
+fn check_tick_format(s: &str) -> Result<String, String> {
+    use kuva::render::layout::MAX_FIXED_DECIMALS;
+    if let Some(n) = s.strip_prefix("fixed:") {
+        match n.parse::<usize>() {
+            Ok(n) if n <= MAX_FIXED_DECIMALS => {}
+            _ => {
+                return Err(format!(
+                    "fixed:N needs N to be a whole number from 0 to {MAX_FIXED_DECIMALS}"
+                ))
+            }
+        }
+    }
+    Ok(s.to_string())
 }
 
 /// Parse a tick format string from the CLI.

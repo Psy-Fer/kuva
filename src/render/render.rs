@@ -2719,8 +2719,7 @@ fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout)
                 .as_ref()
                 .and_then(|c| c.get(i).map(|s| s.as_str()))
                 .unwrap_or(&violin.color);
-            let h = violin
-                .bandwidth
+            let h = render_utils::usable_bandwidth(violin.bandwidth)
                 .unwrap_or_else(|| render_utils::silverman_bandwidth(&group.values));
             let kde = render_utils::simple_kde(&group.values, h, violin.kde_samples);
             if kde.is_empty() {
@@ -2764,8 +2763,7 @@ fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout)
                     .as_ref()
                     .and_then(|c| c.get(i).map(|s| s.as_str()))
                     .unwrap_or(&violin.split_color);
-                let h2 = violin
-                    .bandwidth
+                let h2 = render_utils::usable_bandwidth(violin.bandwidth)
                     .unwrap_or_else(|| render_utils::silverman_bandwidth(&split_group.values));
                 let kde2 = render_utils::simple_kde(&split_group.values, h2, violin.kde_samples);
                 if kde2.is_empty() {
@@ -2816,8 +2814,7 @@ fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout)
             .and_then(|c| c.get(i).map(|s| s.as_str()))
             .unwrap_or(&violin.color);
         // Compute KDE with auto or manual bandwidth
-        let h = violin
-            .bandwidth
+        let h = render_utils::usable_bandwidth(violin.bandwidth)
             .unwrap_or_else(|| render_utils::silverman_bandwidth(&group.values));
         let kde = render_utils::simple_kde(&group.values, h, violin.kde_samples);
         if kde.is_empty() {
@@ -6467,7 +6464,10 @@ fn add_slope(sp: &crate::plot::slope::SlopePlot, scene: &mut Scene, computed: &C
                             s.to_string()
                         }
                     }
-                    SlopeValueFormat::Fixed(prec) => format!("{:.*}", prec, v),
+                    SlopeValueFormat::Fixed(prec) => {
+                        let prec = (*prec).min(crate::render::layout::MAX_FIXED_DECIMALS);
+                        format!("{:.*}", prec, v)
+                    }
                     SlopeValueFormat::Integer => format!("{:.0}", v),
                 }
             };
@@ -8005,7 +8005,7 @@ fn add_raincloud(rp: &RaincloudPlot, scene: &mut Scene, computed: &ComputedLayou
 
             // ── CLOUD (horizontal half-violin) ────────────────────────────────
             if rp.show_cloud {
-                let h = rp.bandwidth.unwrap_or_else(|| {
+                let h = render_utils::usable_bandwidth(rp.bandwidth).unwrap_or_else(|| {
                     render_utils::silverman_bandwidth(&group.values) * rp.bandwidth_scale
                 });
                 let all_kde = render_utils::simple_kde(&group.values, h, rp.kde_samples);
@@ -8196,7 +8196,7 @@ fn add_raincloud(rp: &RaincloudPlot, scene: &mut Scene, computed: &ComputedLayou
 
         // ── CLOUD (half-violin) ───────────────────────────────────────────────
         if rp.show_cloud {
-            let h = rp.bandwidth.unwrap_or_else(|| {
+            let h = render_utils::usable_bandwidth(rp.bandwidth).unwrap_or_else(|| {
                 render_utils::silverman_bandwidth(&group.values) * rp.bandwidth_scale
             });
             let all_kde = render_utils::simple_kde(&group.values, h, rp.kde_samples);
@@ -11518,8 +11518,7 @@ fn add_density(dp: &DensityPlot, computed: &ComputedLayout, scene: &mut Scene, b
         if dp.data.len() < 2 {
             return;
         }
-        let bw = dp
-            .bandwidth
+        let bw = render_utils::usable_bandwidth(dp.bandwidth)
             .unwrap_or_else(|| silverman_bandwidth(&dp.data));
         let n = dp.data.len() as f64;
         let norm = 1.0 / (n * bw * (2.0 * std::f64::consts::PI).sqrt());
@@ -11743,7 +11742,9 @@ fn add_ecdf(ep: &crate::plot::ecdf::EcdfPlot, computed: &ComputedLayout, scene: 
         };
 
         // ── ECDF curve ────────────────────────────────────────────────────
-        if ep.smooth && n >= 2 {
+        // The smooth curve needs at least two samples to integrate; with
+        // fewer, the step ECDF is drawn instead.
+        if ep.smooth && n >= 2 && ep.smooth_samples >= 2 {
             // KDE-integrated smooth CDF
             let bw = silverman_bandwidth(&sorted);
             let norm = 1.0 / (n as f64 * bw * (2.0 * std::f64::consts::PI).sqrt());
@@ -12135,8 +12136,7 @@ fn add_ridgeline(rp: &RidgelinePlot, computed: &ComputedLayout, scene: &mut Scen
             .as_deref()
             .unwrap_or_else(|| &fallback[i % fallback.len()]);
 
-        let bw = rp
-            .bandwidth
+        let bw = render_utils::usable_bandwidth(rp.bandwidth)
             .unwrap_or_else(|| silverman_bandwidth(&group.values));
 
         let raw = simple_kde(&group.values, bw, rp.kde_samples);
@@ -16289,9 +16289,23 @@ pub fn render_chord(chord: &ChordPlot, layout: &Layout) -> Scene {
 /// remaining links form a DAG, so one pass in topological order assigns every
 /// column, in O(nodes + links). Cycle links are still drawn; they just run
 /// backwards (or within a column).
-fn sankey_columns(sankey: &SankeyPlot) -> Vec<usize> {
+fn sankey_columns(sankey: &SankeyPlot) -> (Vec<usize>, bool) {
     let n = sankey.nodes.len();
     let mut col: Vec<Option<usize>> = sankey.nodes.iter().map(|nd| nd.column).collect();
+
+    // An explicit column at or past the node count can only leave columns
+    // empty, and the column count sizes per-column storage and work. Such
+    // columns are numbered by rank instead, keeping their order. Below that,
+    // columns (and any gaps between them) are kept as given.
+    let compacted = col.iter().flatten().any(|&c| c >= n);
+    if compacted {
+        let mut used: Vec<usize> = col.iter().flatten().copied().collect();
+        used.sort_unstable();
+        used.dedup();
+        for c in col.iter_mut().flatten() {
+            *c = used.binary_search(c).expect("every used column is listed");
+        }
+    }
 
     // Seed column 0 for nodes with no incoming links (pure sources).
     let mut has_incoming = vec![false; n];
@@ -16371,9 +16385,11 @@ fn sankey_columns(sankey: &SankeyPlot) -> Vec<usize> {
 
     // Nodes no seeded node reaches go in the column after the last assigned one.
     let max_assigned = col.iter().flatten().copied().max().unwrap_or(0);
-    col.into_iter()
+    let col = col
+        .into_iter()
         .map(|c| c.unwrap_or(max_assigned + 1))
-        .collect()
+        .collect();
+    (col, compacted)
 }
 
 fn add_sankey(sankey: &SankeyPlot, scene: &mut Scene, computed: &ComputedLayout) {
@@ -16384,7 +16400,16 @@ fn add_sankey(sankey: &SankeyPlot, scene: &mut Scene, computed: &ComputedLayout)
     let n = sankey.nodes.len();
 
     // ── Step 1: Column assignment ──
-    let mut col = sankey_columns(sankey);
+    let (mut col, compacted) = sankey_columns(sankey);
+    if compacted {
+        scene.warn(
+            "sankey.columns_compacted",
+            format!(
+                "sankey node columns go past the node count ({n}); the columns \
+                 used are numbered in order from 0, and empty ones are left out"
+            ),
+        );
+    }
     let n_cols = col.iter().copied().max().unwrap_or(0) + 1;
 
     // ── Step 2: Node flow totals ──
@@ -17156,8 +17181,10 @@ fn add_legend_plot(lp: &LegendPlot, scene: &mut Scene, computed: &ComputedLayout
 
     let n_total = lp.entries.len();
 
-    // Apply entry limit: show (max-1) real entries + 1 overflow row.
-    let overflow = if let Some(limit) = lp.max_entries {
+    // Apply entry limit: show (max-1) real entries + 1 overflow row. A limit of
+    // 0 means no limit, and 0 columns means one.
+    let max_entries = lp.max_entries.filter(|&m| m > 0);
+    let overflow = if let Some(limit) = max_entries {
         if n_total > limit {
             n_total - (limit - 1)
         } else {
@@ -17166,15 +17193,14 @@ fn add_legend_plot(lp: &LegendPlot, scene: &mut Scene, computed: &ComputedLayout
     } else {
         0
     };
-    let entries_to_show = if overflow > 0 {
-        lp.max_entries.unwrap() - 1
-    } else {
-        n_total
+    let entries_to_show = match max_entries {
+        Some(limit) if overflow > 0 => limit - 1,
+        _ => n_total,
     };
     let n_display = entries_to_show + if overflow > 0 { 1 } else { 0 };
 
     // Auto-compute columns if not set, then bump up columns to fit within cell height.
-    let mut n_cols = lp.cols.unwrap_or_else(|| {
+    let mut n_cols = lp.cols.map(|c| c.max(1)).unwrap_or_else(|| {
         let label_w = computed.fonts.widest_text_width(
             lp.entries.iter().map(|e| e.label.as_str()),
             computed.body_size as f64,
@@ -19817,7 +19843,8 @@ fn joint_draw_top_marginal(
                 if xs.is_empty() {
                     continue;
                 }
-                let bw = jp.bandwidth.unwrap_or_else(|| silverman_bandwidth(&xs));
+                let bw = render_utils::usable_bandwidth(jp.bandwidth)
+                    .unwrap_or_else(|| silverman_bandwidth(&xs));
                 let pts = simple_kde(&xs, bw, 200);
                 // Clip pts to [x_lo, x_hi] and scale density to panel height
                 let in_range: Vec<_> = pts
@@ -19935,7 +19962,8 @@ fn joint_draw_right_marginal(
                 if ys.is_empty() {
                     continue;
                 }
-                let bw = jp.bandwidth.unwrap_or_else(|| silverman_bandwidth(&ys));
+                let bw = render_utils::usable_bandwidth(jp.bandwidth)
+                    .unwrap_or_else(|| silverman_bandwidth(&ys));
                 let pts = simple_kde(&ys, bw, 200);
                 let in_range: Vec<_> = pts
                     .iter()
@@ -21988,8 +22016,17 @@ fn hexbin_bin_values(hb: &HexbinPlot, computed: &ComputedLayout) -> Vec<((i32, i
         return vec![];
     }
 
+    // Reducers other than Count read z, so a point past the end of z has no
+    // value and is left out. add_hexbin warns.
+    let z_len = match (&hb.z_reduce, &hb.z) {
+        (ZReduce::Count, _) | (_, None) => usize::MAX,
+        (_, Some(z)) => z.len(),
+    };
     let mut bins: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
     for (idx, (&xi, &yi)) in hb.x.iter().zip(hb.y.iter()).enumerate() {
+        if idx >= z_len {
+            break;
+        }
         if let Some((lo, hi)) = hb.x_range {
             if xi < lo || xi > hi {
                 continue;
@@ -22182,6 +22219,25 @@ fn add_hexbin(hb: &HexbinPlot, scene: &mut Scene, computed: &ComputedLayout) {
     });
     if s_px <= 0.0 {
         return;
+    }
+
+    if let (Some(z), false) = (&hb.z, matches!(hb.z_reduce, ZReduce::Count)) {
+        let points = hb.x.len().min(hb.y.len());
+        if z.len() != points {
+            scene.warn(
+                "hexbin.z_mismatch",
+                format!(
+                    "hexbin has {} z values for {} points; {}",
+                    z.len(),
+                    points,
+                    if z.len() < points {
+                        "points without a z value are left out"
+                    } else {
+                        "the extra z values are ignored"
+                    }
+                ),
+            );
+        }
     }
 
     let bin_vals = hexbin_bin_values(hb, computed);

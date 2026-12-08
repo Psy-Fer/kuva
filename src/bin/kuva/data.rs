@@ -424,11 +424,23 @@ impl DataTable {
                 } => {
                     let lo = start.unwrap_or(0);
                     let hi = match end {
-                        Some(e) if *inclusive => e + 1,
+                        Some(e) if *inclusive => e.saturating_add(1),
                         Some(e) => *e,
                         None => ncols,
                     }
                     .min(ncols);
+                    // Like a glob with no match, a range that selects nothing
+                    // is an error, so no caller is left with an empty list.
+                    if lo >= hi {
+                        let fmt = |v: &Option<usize>| v.map_or(String::new(), |v| v.to_string());
+                        let op = if *inclusive { "..=" } else { ".." };
+                        return Err(format!(
+                            "column range '{}{op}{}' selects no columns (the input has {ncols}, \
+                             numbered from 0)",
+                            fmt(start),
+                            fmt(end)
+                        ));
+                    }
                     for i in lo..hi {
                         push(i, &mut out);
                     }
@@ -2099,5 +2111,15 @@ mod header_detect_tests {
         let t = std::time::Instant::now();
         assert!(!detect_header(&records));
         assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
+    }
+}
+
+/// Parse a `--bandwidth` value: a finite number above zero. A negative one
+/// used to reach the KDE and panic.
+pub fn parse_bandwidth(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(v) if v.is_finite() && v > 0.0 => Ok(v),
+        Ok(_) => Err(format!("must be a finite number above 0, got '{s}'")),
+        Err(_) => Err(format!("'{s}' is not a number")),
     }
 }

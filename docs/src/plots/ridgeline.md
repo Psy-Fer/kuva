@@ -120,7 +120,7 @@ let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
 | `--filled` | on | Fill the area under each ridge curve |
 | `--opacity <F>` | `0.7` | Fill opacity |
 | `--overlap <F>` | `0.5` | Ridge overlap factor (0 = no overlap, 1 = full cell height) |
-| `--bandwidth <F>` | *(Silverman)* | KDE bandwidth override |
+| `--bandwidth <F>` | *(Silverman)* | KDE bandwidth override; must be a finite number above 0 |
 
 ```bash
 kuva ridgeline samples.tsv --group-by group --value expression \

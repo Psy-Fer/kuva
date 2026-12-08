@@ -248,6 +248,7 @@ impl EcdfPlot {
     }
 
     /// Set the number of grid points for smooth CDF estimation (default `200`).
+    /// With fewer than 2, the step ECDF is drawn instead.
     pub fn with_smooth_samples(mut self, n: usize) -> Self {
         self.smooth_samples = n;
         self

@@ -382,7 +382,7 @@ See [Reference → Date & Time Axes](../reference/datetime.md) for the underlyin
 | `--y2-min <F>` | Fix the secondary Y axis lower bound; overrides auto-range |
 | `--y2-max <F>` | Fix the secondary Y axis upper bound; overrides auto-range |
 | `--log-y2` | Log-scale the secondary Y axis |
-| `--y2-tick-format <FORMAT>` | Tick label format for the secondary Y axis: auto (default), int, sci, percent, or fixed:N |
+| `--y2-tick-format <FORMAT>` | Tick label format for the secondary Y axis: auto (default), int, sci, percent, or fixed:N with N from 0 to 30 |
 
 ### Input
 

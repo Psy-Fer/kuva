@@ -222,6 +222,10 @@ impl SankeyPlot {
     }
 
     /// Pin a node to a specific column, creating it if absent.
+    ///
+    /// If any column is at or past the number of nodes, the columns that are
+    /// used are numbered in order from 0 when drawing, which removes the empty
+    /// ones, and rendering adds a `sankey.columns_compacted` warning.
     pub fn with_node_column<S: Into<String>>(mut self, label: S, col: usize) -> Self {
         let label = label.into();
         let idx = self.node_index_internal(&label, &label, Some(col));

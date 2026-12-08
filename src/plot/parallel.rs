@@ -1,3 +1,8 @@
+/// Per-axis options (inverted axes) are kept in vectors indexed by
+/// axis, so an index sets how much memory they take. Indices at or above this
+/// are ignored: no parallel plot can draw that many axes usefully.
+pub const MAX_AXES: usize = 10_000;
+
 /// A single observation (row) in a parallel coordinates plot.
 #[derive(Debug, Clone)]
 pub struct ParallelRow {
@@ -236,7 +241,11 @@ impl ParallelPlot {
     ///
     /// An inverted axis is indicated by a small downward triangle beneath its label.
     /// Calling this method multiple times inverts each named index independently.
+    /// An index at or above [`MAX_AXES`] is ignored.
     pub fn with_invert_axis(mut self, axis_index: usize) -> Self {
+        if axis_index >= MAX_AXES {
+            return self;
+        }
         if self.inverted_axes.len() <= axis_index {
             self.inverted_axes.resize(axis_index + 1, false);
         }
@@ -246,7 +255,7 @@ impl ParallelPlot {
 
     /// Invert a set of axes by index (see [`with_invert_axis`](Self::with_invert_axis)).
     pub fn with_inverted_axes(mut self, indices: impl IntoIterator<Item = usize>) -> Self {
-        for i in indices {
+        for i in indices.into_iter().filter(|&i| i < MAX_AXES) {
             if self.inverted_axes.len() <= i {
                 self.inverted_axes.resize(i + 1, false);
             }

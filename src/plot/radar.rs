@@ -1,3 +1,8 @@
+/// Per-axis options (inverted axes, axis ranges) are kept in vectors indexed by
+/// axis, so an index sets how much memory they take. Indices at or above this
+/// are ignored: no radar plot can draw that many axes usefully.
+pub const MAX_AXES: usize = 10_000;
+
 /// Radar / spider chart — multivariate data plotted on radial axes.
 ///
 /// Each axis represents one variable; values are mapped to radial distance
@@ -222,12 +227,16 @@ impl RadarPlot {
     /// Override the value range for a single axis (by index).
     ///
     /// Per-axis ranges take priority over `with_range` and `with_normalize`.
+    /// An index at or above [`MAX_AXES`] is ignored.
     pub fn with_axis_range(
         mut self,
         axis: usize,
         min: impl Into<f64>,
         max: impl Into<f64>,
     ) -> Self {
+        if axis >= MAX_AXES {
+            return self;
+        }
         if self.axis_ranges.len() <= axis {
             self.axis_ranges.resize(axis + 1, None);
         }
@@ -236,7 +245,11 @@ impl RadarPlot {
     }
 
     /// Mark a single axis as inverted: high values plot near the centre, low values at the rim.
+    /// An index at or above [`MAX_AXES`] is ignored.
     pub fn with_inverted_axis(mut self, axis: usize) -> Self {
+        if axis >= MAX_AXES {
+            return self;
+        }
         if self.inverted_axes.len() <= axis {
             self.inverted_axes.resize(axis + 1, false);
         }
@@ -246,7 +259,7 @@ impl RadarPlot {
 
     /// Mark multiple axes as inverted (by index).
     pub fn with_inverted_axes(mut self, indices: impl IntoIterator<Item = usize>) -> Self {
-        for axis in indices {
+        for axis in indices.into_iter().filter(|&a| a < MAX_AXES) {
             if self.inverted_axes.len() <= axis {
                 self.inverted_axes.resize(axis + 1, false);
             }

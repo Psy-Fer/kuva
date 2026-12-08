@@ -202,7 +202,8 @@ impl Heatmap {
     ///
     /// If row labels have already been set via [`with_labels`](Heatmap::with_labels),
     /// the data matrix rows are permuted accordingly. Any labels in `desired_order`
-    /// not found in the current label set are silently skipped.
+    /// not found in the current label set, or whose row is past the end of the
+    /// data, are silently skipped.
     ///
     /// After calling this method, pass `heatmap.row_labels.clone().unwrap()` (which
     /// is stored in **bottom-to-top** order to match the y-axis convention) to
@@ -242,10 +243,11 @@ impl Heatmap {
             // the heatmap renderer's convention) and the last row = top.
             let mut new_data: Vec<Vec<f64>> = order
                 .iter()
+                // A label past the last row is skipped, like one not found.
                 .filter_map(|label| {
                     label_to_idx
                         .get(label.as_str())
-                        .map(|&i| self.data[i].clone())
+                        .and_then(|&i| self.data.get(i).cloned())
                 })
                 .collect();
             new_data.reverse();
@@ -264,7 +266,8 @@ impl Heatmap {
     /// If column labels have already been set via [`with_labels`](Heatmap::with_labels),
     /// the data matrix columns are permuted so that each column's label matches the
     /// corresponding position in `desired_order`. Any labels in `desired_order`
-    /// that are not found in the current label set are silently skipped.
+    /// that are not found in the current label set are silently skipped. A row
+    /// shorter than a chosen column stops there, leaving its later cells empty.
     ///
     /// If no column labels have been set, the provided order is stored as-is (the
     /// caller is responsible for ensuring the data is already in this order).
@@ -287,9 +290,13 @@ impl Heatmap {
                 .data
                 .iter()
                 .map(|row| {
+                    // Unknown labels are skipped. A row stops at the first
+                    // column it doesn't have, so its later cells are empty, as
+                    // for a short row, instead of shifting left.
                     order
                         .iter()
-                        .filter_map(|label| label_to_idx.get(label.as_str()).map(|&j| row[j]))
+                        .filter_map(|label| label_to_idx.get(label.as_str()))
+                        .map_while(|&j| row.get(j).copied())
                         .collect()
                 })
                 .collect();

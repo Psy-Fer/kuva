@@ -28,7 +28,7 @@ pub struct RaincloudArgs {
     pub color: Option<String>,
 
     /// KDE bandwidth (default: Silverman's rule-of-thumb).
-    #[arg(long)]
+    #[arg(long, value_parser = crate::data::parse_bandwidth, allow_hyphen_values = true)]
     pub bandwidth: Option<f64>,
 
     /// Hide the cloud (KDE density shape).

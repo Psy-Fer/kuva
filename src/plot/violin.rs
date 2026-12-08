@@ -170,6 +170,8 @@ impl ViolinPlot {
     }
 
     /// Set the KDE bandwidth manually.
+    /// A bandwidth that is not finite and above zero is ignored, and the
+    /// automatic bandwidth is used instead.
     ///
     /// Bandwidth controls the smoothness of the density estimate. Smaller
     /// values reveal finer structure (but may be noisy); larger values

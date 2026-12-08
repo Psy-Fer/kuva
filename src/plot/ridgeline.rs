@@ -134,6 +134,9 @@ impl RidgelinePlot {
         self.opacity = opacity;
         self
     }
+    /// Set the KDE bandwidth.
+    /// A bandwidth that is not finite and above zero is ignored, and the
+    /// automatic bandwidth is used instead.
     pub fn with_bandwidth(mut self, bw: f64) -> Self {
         self.bandwidth = Some(bw);
         self

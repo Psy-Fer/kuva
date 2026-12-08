@@ -142,6 +142,7 @@ impl LegendPlot {
     ///
     /// When omitted, columns are auto-computed from the cell width and the
     /// widest label using a conservative all-caps character-width estimate.
+    /// `0` is treated as `1`.
     pub fn with_cols(mut self, n: usize) -> Self {
         self.cols = Some(n);
         self
@@ -158,7 +159,7 @@ impl LegendPlot {
     }
 
     /// Limit the number of entries displayed. Entries beyond `n` are replaced
-    /// with a "… (+M more)" line in the next grid slot.
+    /// with a "… (+M more)" line in the next grid slot. `0` means no limit.
     pub fn with_max_entries(mut self, n: usize) -> Self {
         self.max_entries = Some(n);
         self

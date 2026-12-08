@@ -803,8 +803,7 @@ impl Plot {
                             .iter()
                             .cloned()
                             .fold(f64::NEG_INFINITY, f64::max);
-                        let h = vp
-                            .bandwidth
+                        let h = render_utils::usable_bandwidth(vp.bandwidth)
                             .unwrap_or_else(|| render_utils::silverman_bandwidth(&group.values));
                         data_min = data_min.min(g_min - 3.0 * h);
                         data_max = data_max.max(g_max + 3.0 * h);
@@ -1088,8 +1087,7 @@ impl Plot {
                 if dp.data.len() < 2 {
                     return None;
                 }
-                let bw = dp
-                    .bandwidth
+                let bw = render_utils::usable_bandwidth(dp.bandwidth)
                     .unwrap_or_else(|| render_utils::silverman_bandwidth(&dp.data));
                 let data_min = dp.data.iter().cloned().fold(f64::INFINITY, f64::min);
                 let data_max = dp.data.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -1126,8 +1124,7 @@ impl Plot {
                     if g.values.is_empty() {
                         continue;
                     }
-                    let bw = rp
-                        .bandwidth
+                    let bw = render_utils::usable_bandwidth(rp.bandwidth)
                         .unwrap_or_else(|| render_utils::silverman_bandwidth(&g.values));
                     let gmin = g.values.iter().cloned().fold(f64::INFINITY, f64::min);
                     let gmax = g.values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);

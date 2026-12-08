@@ -906,7 +906,15 @@ pub fn silverman_bandwidth(values: &[f64]) -> f64 {
     0.9 * a * (n as f64).powf(-0.2)
 }
 
+/// A caller-given KDE bandwidth, or `None` when it is not finite and above
+/// zero, so the caller falls back to the automatic bandwidth. A negative
+/// bandwidth used to invert the kernel window and panic on the slice.
+pub(crate) fn usable_bandwidth(bandwidth: Option<f64>) -> Option<f64> {
+    bandwidth.filter(|b| b.is_finite() && *b > 0.0)
+}
+
 /// Gaussian kernel density estimate.
+/// Returns no points when `bandwidth` is not finite and above zero.
 /// Extends the evaluation range by 3*bandwidth on each side so Gaussian tails
 /// taper smoothly rather than terminating sharply at the data extremes.
 ///
@@ -914,7 +922,7 @@ pub fn silverman_bandwidth(values: &[f64]) -> f64 {
 /// within 4*bandwidth contribute (Gaussian contribution beyond that is < 0.003%).
 /// This gives O(window × samples) instead of O(n × samples).
 pub fn simple_kde(values: &[f64], bandwidth: f64, samples: usize) -> Vec<(f64, f64)> {
-    if values.is_empty() || samples == 0 {
+    if values.is_empty() || samples == 0 || !(bandwidth.is_finite() && bandwidth > 0.0) {
         return Vec::new();
     }
 
@@ -968,7 +976,8 @@ pub fn simple_kde_reflect(
     reflect_lo: bool,
     reflect_hi: bool,
 ) -> Vec<(f64, f64)> {
-    if values.is_empty() || samples == 0 || lo >= hi {
+    if values.is_empty() || samples == 0 || lo >= hi || !(bandwidth.is_finite() && bandwidth > 0.0)
+    {
         return Vec::new();
     }
 

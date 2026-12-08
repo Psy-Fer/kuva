@@ -38,7 +38,7 @@ pub struct ViolinArgs {
     pub group_colors: Option<Vec<String>>,
 
     /// KDE bandwidth (Silverman's rule-of-thumb if omitted).
-    #[arg(long)]
+    #[arg(long, value_parser = crate::data::parse_bandwidth, allow_hyphen_values = true)]
     pub bandwidth: Option<f64>,
 
     /// Overlay individual data points as a jittered strip.

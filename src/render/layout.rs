@@ -44,11 +44,18 @@ pub(crate) const SUBTITLE_SIZE_RATIO: f64 = 0.7;
 /// dark themes. 0.4 reproduces the familiar grey for black text on white.
 pub(crate) const SUBTITLE_MUTE: f64 = 0.4;
 
+/// Largest number of decimal places [`TickFormat::Fixed`] and
+/// [`SlopeValueFormat::Fixed`](crate::plot::SlopeValueFormat::Fixed) write. A
+/// larger precision is treated as this one: an `f64` has at most 17
+/// significant digits, and formatting panics above `u16::MAX` places.
+pub const MAX_FIXED_DECIMALS: usize = 30;
+
 /// Controls how tick labels are formatted on an axis.
 pub enum TickFormat {
     /// Smart default: integers as "5", minimal decimals, scientific notation for extremes.
     Auto,
-    /// Exactly n decimal places: `Fixed(2)` → `"3.14"`.
+    /// Exactly n decimal places: `Fixed(2)` → `"3.14"`. At most
+    /// [`MAX_FIXED_DECIMALS`] are written.
     Fixed(usize),
     /// Round to nearest integer: `"5"`.
     Integer,
@@ -97,7 +104,7 @@ impl TickFormat {
         let v = if v == 0.0 { 0.0 } else { v };
         match self {
             Self::Auto => tick_format_auto(v),
-            Self::Fixed(n) => format!("{:.*}", n, v),
+            Self::Fixed(n) => format!("{:.*}", (*n).min(MAX_FIXED_DECIMALS), v),
             Self::Integer => format!("{:.0}", v),
             Self::Sci => tick_format_sci(v),
             Self::Percent => format!("{:.1}%", v * 100.0),

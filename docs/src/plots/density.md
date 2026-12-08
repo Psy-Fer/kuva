@@ -272,7 +272,7 @@ Kernel density estimate of a single numeric column. Produces a smooth probabilit
 | `--y <COL>[,<COL>…]` | — | Comma-separated columns; plots one curve per column (column name = legend label). Mutually exclusive with `--color-by` when 2+ columns given |
 | `--color-by <COL>` | — | Group by this column; one curve per unique value |
 | `--filled` | off | Fill the area under each density curve |
-| `--bandwidth <F>` | *(Silverman)* | KDE bandwidth override |
+| `--bandwidth <F>` | *(Silverman)* | KDE bandwidth override; must be a finite number above 0 |
 | `--x-min <F>` | — | Lower bound for KDE evaluation; boundary reflection applied at this edge |
 | `--x-max <F>` | — | Upper bound for KDE evaluation; boundary reflection applied at this edge |
 

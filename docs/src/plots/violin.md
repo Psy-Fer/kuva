@@ -249,7 +249,7 @@ Kernel-density violin plot. Same input format as `box`.
 | `--y <COL>[,<COL>…]` | — | Comma-separated columns; each column becomes a separate group (column name = group label). Overrides `--group-col` + `--value-col` when 2+ columns given |
 | `--color <CSS>` | `steelblue` | Violin fill color (uniform, all groups) |
 | `--group-colors <CSS,...>` | — | Per-group colors, comma-separated; falls back to `--color` for unlisted groups |
-| `--bandwidth <F>` | *(Silverman)* | KDE bandwidth |
+| `--bandwidth <F>` | *(Silverman)* | KDE bandwidth; must be a finite number above 0 |
 | `--overlay-points` | off | Overlay individual points as a jittered strip |
 | `--overlay-swarm` | off | Overlay individual points as a non-overlapping beeswarm |
 | `--horizontal` | off | Render groups on the Y-axis, values on the X-axis |

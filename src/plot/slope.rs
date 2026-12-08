@@ -2,7 +2,8 @@
 pub enum SlopeValueFormat {
     /// Smart default: integers as "5", minimal decimals, scientific for extremes.
     Auto,
-    /// Exactly `n` decimal places.
+    /// Exactly `n` decimal places, at most
+    /// [`MAX_FIXED_DECIMALS`](crate::render::layout::MAX_FIXED_DECIMALS).
     Fixed(usize),
     /// Round to the nearest integer.
     Integer,
