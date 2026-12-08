@@ -367,7 +367,9 @@ use crate::plot::surface3d::Surface3DPlot;
 use crate::plot::synteny::{Strand, SyntenyPlot};
 use crate::plot::ternary::TernaryPlot;
 use crate::plot::text::{TextAlign, TextPlot};
-use crate::plot::treemap::{TreemapColorMode, TreemapLayout, TreemapNode, TreemapPlot};
+use crate::plot::treemap::{
+    TreemapColorMode, TreemapLayout, TreemapNode, TreemapPlot, TreemapValues,
+};
 use crate::plot::upset::UpSetPlot;
 use crate::plot::venn::VennPlot;
 use crate::plot::volcano::{LabelStyle, VolcanoPlot};
@@ -22472,73 +22474,79 @@ fn run_binary(pixel_areas: &[f64], rect: TmRect, depth: usize) -> Vec<(usize, Tm
     order.iter().map(|&i| (i, result[i])).collect()
 }
 
+/// Split `order` in two with balanced sums, alternating horizontal and vertical
+/// cuts, until each item has its own rect. Uses a heap stack, since very skewed
+/// values split off one item at a time and the depth can reach the item count.
 fn binary_recursive(
     order: &[usize],
     areas: &[f64],
     rect: TmRect,
     depth: usize,
-    result: &mut Vec<TmRect>,
+    result: &mut [TmRect],
 ) {
-    if order.is_empty() || rect.w <= 0.0 || rect.h <= 0.0 {
-        return;
-    }
-    if order.len() == 1 {
-        result[order[0]] = rect;
-        return;
-    }
-
-    let total: f64 = order.iter().map(|&i| areas[i]).sum();
-    // Find split minimising |left_sum - right_sum|
-    let mut best_diff = f64::MAX;
-    let mut split = 1;
-    let mut cum = 0.0_f64;
-    for k in 0..order.len() - 1 {
-        cum += areas[order[k]];
-        let diff = (cum - (total - cum)).abs();
-        if diff < best_diff {
-            best_diff = diff;
-            split = k + 1;
+    let mut stack = vec![(order, rect, depth)];
+    while let Some((order, rect, depth)) = stack.pop() {
+        if order.is_empty() || rect.w <= 0.0 || rect.h <= 0.0 {
+            continue;
         }
+        if order.len() == 1 {
+            result[order[0]] = rect;
+            continue;
+        }
+
+        let total: f64 = order.iter().map(|&i| areas[i]).sum();
+        // Find split minimising |left_sum - right_sum|
+        let mut best_diff = f64::MAX;
+        let mut split = 1;
+        let mut cum = 0.0_f64;
+        for k in 0..order.len() - 1 {
+            cum += areas[order[k]];
+            let diff = (cum - (total - cum)).abs();
+            if diff < best_diff {
+                best_diff = diff;
+                split = k + 1;
+            }
+        }
+
+        let left_sum: f64 = order[..split].iter().map(|&i| areas[i]).sum();
+        let horizontal = depth.is_multiple_of(2);
+        let (left_rect, right_rect) = if horizontal {
+            let lw = (left_sum / total * rect.w).max(0.0);
+            (
+                TmRect {
+                    x: rect.x,
+                    y: rect.y,
+                    w: lw,
+                    h: rect.h,
+                },
+                TmRect {
+                    x: rect.x + lw,
+                    y: rect.y,
+                    w: (rect.w - lw).max(0.0),
+                    h: rect.h,
+                },
+            )
+        } else {
+            let lh = (left_sum / total * rect.h).max(0.0);
+            (
+                TmRect {
+                    x: rect.x,
+                    y: rect.y,
+                    w: rect.w,
+                    h: lh,
+                },
+                TmRect {
+                    x: rect.x,
+                    y: rect.y + lh,
+                    w: rect.w,
+                    h: (rect.h - lh).max(0.0),
+                },
+            )
+        };
+
+        stack.push((&order[split..], right_rect, depth + 1));
+        stack.push((&order[..split], left_rect, depth + 1));
     }
-
-    let left_sum: f64 = order[..split].iter().map(|&i| areas[i]).sum();
-    let horizontal = depth.is_multiple_of(2);
-    let (left_rect, right_rect) = if horizontal {
-        let lw = (left_sum / total * rect.w).max(0.0);
-        (
-            TmRect {
-                x: rect.x,
-                y: rect.y,
-                w: lw,
-                h: rect.h,
-            },
-            TmRect {
-                x: rect.x + lw,
-                y: rect.y,
-                w: (rect.w - lw).max(0.0),
-                h: rect.h,
-            },
-        )
-    } else {
-        let lh = (left_sum / total * rect.h).max(0.0);
-        (
-            TmRect {
-                x: rect.x,
-                y: rect.y,
-                w: rect.w,
-                h: lh,
-            },
-            TmRect {
-                x: rect.x,
-                y: rect.y + lh,
-                w: rect.w,
-                h: (rect.h - lh).max(0.0),
-            },
-        )
-    };
-
-    binary_recursive(&order[..split], areas, left_rect, depth + 1, result);
-    binary_recursive(&order[split..], areas, right_rect, depth + 1, result);
 }
 
 /// Dispatch to the chosen layout algorithm.
@@ -22555,39 +22563,80 @@ fn tm_layout(
     }
 }
 
-/// Recursively collect tiles for `nodes` into `tiles`, tracking `leaf_idx` for `color_values`.
-#[allow(clippy::too_many_arguments)]
-fn collect_treemap_tiles(
-    nodes: &[TreemapNode],
+/// The nodes of one treemap level that have area, and the tile of each as
+/// `(index into the nodes, rect)`.
+type TreemapLevel<'a> = (Vec<&'a TreemapNode>, Vec<(usize, TmRect)>);
+
+/// The nodes of one level that have area, with their tiles inside `rect`.
+/// `None` when nothing at this level would be drawn.
+fn treemap_level<'a>(
+    nodes: &'a [TreemapNode],
     rect: TmRect,
     depth: usize,
     tm: &TreemapPlot,
-    inherited_color: Option<&str>,
-    path_prefix: &str,
-    leaf_idx: &mut usize,
-    tiles: &mut Vec<Tile>,
-    root_idx: usize,
-) {
-    let font_size = 12.0_f64;
-
+    values: &TreemapValues,
+) -> Option<TreemapLevel<'a>> {
     let active: Vec<&TreemapNode> = nodes
         .iter()
-        .filter(|n| n.resolved_value() > f64::EPSILON)
+        .filter(|n| values.get(n) > f64::EPSILON)
         .collect();
     if active.is_empty() || rect.w <= 0.0 || rect.h <= 0.0 {
-        return;
+        return None;
     }
-
-    let total: f64 = active.iter().map(|n| n.resolved_value()).sum();
+    let total: f64 = active.iter().map(|n| values.get(n)).sum();
     let pixel_areas: Vec<f64> = active
         .iter()
-        .map(|n| n.resolved_value() / total * rect.area())
+        .map(|n| values.get(n) / total * rect.area())
         .collect();
-
     let rects = tm_layout(&pixel_areas, rect, depth, &tm.layout_algo);
+    Some((active, rects))
+}
 
-    for (i, tile_rect) in rects {
-        let node = active[i];
+/// Collect the tiles of every node, parents before their children, tracking the
+/// leaf index for `color_values`. Uses a heap stack, so a deep tree can't
+/// overflow the thread's stack. Each root takes its colour from the category10
+/// palette and passes it down. `None` when no root has a value.
+fn collect_treemap_tiles(
+    tm: &TreemapPlot,
+    plot_rect: TmRect,
+    values: &TreemapValues,
+) -> Option<Vec<Tile>> {
+    use crate::render::palette::Palette;
+    let cat10 = Palette::category10();
+    let font_size = 12.0_f64;
+
+    struct Level<'a> {
+        active: Vec<&'a TreemapNode>,
+        rects: std::vec::IntoIter<(usize, TmRect)>,
+        depth: usize,
+        /// Path of the parent node, empty at the roots.
+        path: String,
+        /// Root colour and index, set below the roots.
+        root: Option<(String, usize)>,
+    }
+
+    let mut tiles: Vec<Tile> = Vec::new();
+    let (active, rects) = treemap_level(&tm.roots, plot_rect, 0, tm, values)?;
+    let mut leaf_idx = 0usize;
+    let mut stack = vec![Level {
+        active,
+        rects: rects.into_iter(),
+        depth: 0,
+        path: String::new(),
+        root: None,
+    }];
+
+    while let Some(level) = stack.last_mut() {
+        let Some((i, tile_rect)) = level.rects.next() else {
+            stack.pop();
+            continue;
+        };
+        let node = level.active[i];
+        let depth = level.depth;
+        let (root_color, root_idx) = match &level.root {
+            Some((color, idx)) => (color.clone(), *idx),
+            None => (cat10[i % cat10.len()].to_string(), i),
+        };
         let max_depth_reached = tm.max_depth.map(|md| depth >= md).unwrap_or(false);
         let is_leaf = node.children.is_empty() || max_depth_reached;
 
@@ -22595,24 +22644,24 @@ fn collect_treemap_tiles(
             let cv = tm
                 .color_values
                 .as_ref()
-                .and_then(|cv| cv.get(*leaf_idx).copied());
-            *leaf_idx += 1;
+                .and_then(|cv| cv.get(leaf_idx).copied());
+            leaf_idx += 1;
             cv
         } else {
             None
         };
 
-        let path = if path_prefix.is_empty() {
+        let path = if level.path.is_empty() {
             node.label.clone()
         } else {
-            format!("{} > {}", path_prefix, node.label)
+            format!("{} > {}", level.path, node.label)
         };
 
         tiles.push(Tile {
             label: node.label.clone(),
-            value: node.resolved_value(),
+            value: values.get(node),
             color_value,
-            inherited_color: inherited_color.map(|s| s.to_string()),
+            inherited_color: Some(root_color.clone()),
             explicit_color: node.color.clone(),
             rect: tile_rect,
             depth,
@@ -22635,36 +22684,21 @@ fn collect_treemap_tiles(
                 h: (tile_rect.h - 2.0 * pad - label_reserve).max(0.0),
             };
             if child_rect.w > 0.0 && child_rect.h > 0.0 {
-                collect_treemap_tiles(
-                    &node.children,
-                    child_rect,
-                    depth + 1,
-                    tm,
-                    inherited_color,
-                    &path,
-                    leaf_idx,
-                    tiles,
-                    root_idx,
-                );
+                if let Some((active, rects)) =
+                    treemap_level(&node.children, child_rect, depth + 1, tm, values)
+                {
+                    stack.push(Level {
+                        active,
+                        rects: rects.into_iter(),
+                        depth: depth + 1,
+                        path,
+                        root: Some((root_color, root_idx)),
+                    });
+                }
             }
         }
     }
-}
-
-/// Collect all leaf node values (depth-first) for colorbar range computation.
-fn treemap_leaf_values(roots: &[TreemapNode]) -> Vec<f64> {
-    fn recurse(nodes: &[TreemapNode], out: &mut Vec<f64>) {
-        for n in nodes {
-            if n.children.is_empty() {
-                out.push(n.resolved_value());
-            } else {
-                recurse(&n.children, out);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    recurse(roots, &mut out);
-    out
+    Some(tiles)
 }
 
 pub(crate) fn compute_treemap_value_range(tm: &TreemapPlot) -> (f64, f64) {
@@ -22674,7 +22708,7 @@ pub(crate) fn compute_treemap_value_range(tm: &TreemapPlot) -> (f64, f64) {
     let vals = if let Some(ref cv) = tm.color_values {
         cv.clone()
     } else {
-        treemap_leaf_values(&tm.roots)
+        crate::plot::treemap::leaf_values(&tm.roots)
     };
     if vals.is_empty() {
         return (0.0, 1.0);
@@ -22686,8 +22720,6 @@ pub(crate) fn compute_treemap_value_range(tm: &TreemapPlot) -> (f64, f64) {
 
 /// Render a [`TreemapPlot`].  Must be added to `skip_axes` so no axes are drawn.
 fn add_treemap(tm: &TreemapPlot, scene: &mut Scene, computed: &ComputedLayout) {
-    use crate::render::palette::Palette;
-
     let plot_rect = TmRect {
         x: computed.margin_left,
         y: computed.margin_top,
@@ -22698,88 +22730,11 @@ fn add_treemap(tm: &TreemapPlot, scene: &mut Scene, computed: &ComputedLayout) {
         return;
     }
 
-    let cat10 = Palette::category10();
-
     // ── Build all tiles ───────────────────────────────────────────────────────
-    let active_roots: Vec<&TreemapNode> = tm
-        .roots
-        .iter()
-        .filter(|n| n.resolved_value() > f64::EPSILON)
-        .collect();
-    if active_roots.is_empty() {
+    let values = TreemapValues::new(&tm.roots);
+    let Some(tiles) = collect_treemap_tiles(tm, plot_rect, &values) else {
         return;
-    }
-
-    let total_root: f64 = active_roots.iter().map(|n| n.resolved_value()).sum();
-    let root_areas: Vec<f64> = active_roots
-        .iter()
-        .map(|n| n.resolved_value() / total_root * plot_rect.area())
-        .collect();
-
-    let root_rects = tm_layout(&root_areas, plot_rect, 0, &tm.layout_algo);
-
-    let mut tiles: Vec<Tile> = Vec::new();
-    let mut leaf_idx = 0usize;
-
-    for (i, root_rect) in root_rects {
-        let node = active_roots[i];
-        let root_color = cat10[i % cat10.len()].to_string();
-        let max_depth_reached = tm.max_depth.map(|md| md == 0).unwrap_or(false);
-        let is_leaf = node.children.is_empty() || max_depth_reached;
-
-        let color_value = if node.children.is_empty() {
-            let cv = tm
-                .color_values
-                .as_ref()
-                .and_then(|cv| cv.get(leaf_idx).copied());
-            leaf_idx += 1;
-            cv
-        } else {
-            None
-        };
-
-        let path = node.label.clone();
-        tiles.push(Tile {
-            label: node.label.clone(),
-            value: node.resolved_value(),
-            color_value,
-            inherited_color: Some(root_color.clone()),
-            explicit_color: node.color.clone(),
-            rect: root_rect,
-            depth: 0,
-            path: path.clone(),
-            is_leaf,
-            root_idx: i,
-        });
-
-        if !node.children.is_empty() && !max_depth_reached {
-            let pad = tm_effective_padding(tm.padding, 0);
-            let label_reserve = if tm.show_parent_labels {
-                12.0 * 1.4
-            } else {
-                0.0
-            };
-            let child_rect = TmRect {
-                x: root_rect.x + pad,
-                y: root_rect.y + pad + label_reserve,
-                w: (root_rect.w - 2.0 * pad).max(0.0),
-                h: (root_rect.h - 2.0 * pad - label_reserve).max(0.0),
-            };
-            if child_rect.w > 0.0 && child_rect.h > 0.0 {
-                collect_treemap_tiles(
-                    &node.children,
-                    child_rect,
-                    1,
-                    tm,
-                    Some(&root_color),
-                    &path,
-                    &mut leaf_idx,
-                    &mut tiles,
-                    i,
-                );
-            }
-        }
-    }
+    };
 
     // ── Colour range for ByValue mode ─────────────────────────────────────────
     let (v_min, v_max) = if matches!(tm.color_mode, TreemapColorMode::ByValue(_)) {
@@ -23075,11 +23030,12 @@ fn sunburst_arc_path(
 fn build_sunburst_arcs(sb: &SunburstPlot, avail_r: f64) -> Vec<SbArc> {
     use crate::render::palette::Palette;
     let cat10 = Palette::category10();
+    let values = TreemapValues::new(&sb.roots);
 
     let active_roots: Vec<&TreemapNode> = sb
         .roots
         .iter()
-        .filter(|n| n.resolved_value() > f64::EPSILON)
+        .filter(|n| values.get(n) > f64::EPSILON)
         .collect();
     if active_roots.is_empty() {
         return vec![];
@@ -23097,7 +23053,7 @@ fn build_sunburst_arcs(sb: &SunburstPlot, avail_r: f64) -> Vec<SbArc> {
     let ring_w_total = (1.0 - sb.inner_radius_frac) * avail_r;
     let ring_w = ring_w_total / n_rings as f64;
 
-    let total_root: f64 = active_roots.iter().map(|n| n.resolved_value()).sum();
+    let total_root: f64 = active_roots.iter().map(|n| values.get(n)).sum();
 
     let cv_slice: &[f64] = sb.color_values.as_deref().unwrap_or(&[]);
 
@@ -23120,7 +23076,7 @@ fn build_sunburst_arcs(sb: &SunburstPlot, avail_r: f64) -> Vec<SbArc> {
     // Seed with root level
     let mut cursor = sb.start_angle_deg;
     for (i, node) in active_roots.iter().enumerate() {
-        let val = node.resolved_value();
+        let val = values.get(node);
         let sweep = val / total_root * 360.0;
         let root_color = cat10[i % cat10.len()].to_string();
         pending.push(PendingNode {
@@ -23164,7 +23120,7 @@ fn build_sunburst_arcs(sb: &SunburstPlot, avail_r: f64) -> Vec<SbArc> {
 
             arcs.push(SbArc {
                 label: node.label.clone(),
-                value: node.resolved_value(),
+                value: values.get(node),
                 color_value,
                 inherited_color: pn.inherited_color.clone(),
                 explicit_color: node.color.clone(),
@@ -23178,11 +23134,11 @@ fn build_sunburst_arcs(sb: &SunburstPlot, avail_r: f64) -> Vec<SbArc> {
             });
 
             if !node.children.is_empty() && !is_leaf {
-                let child_total: f64 = node.children.iter().map(|c| c.resolved_value()).sum();
+                let child_total: f64 = node.children.iter().map(|c| values.get(c)).sum();
                 if child_total > f64::EPSILON {
                     let mut child_cursor = pn.start_deg;
                     for child in &node.children {
-                        let cv = child.resolved_value();
+                        let cv = values.get(child);
                         if cv <= f64::EPSILON {
                             continue;
                         }
@@ -23212,18 +23168,7 @@ fn sunburst_leaf_values(sb: &SunburstPlot) -> Vec<f64> {
     if let Some(ref cv) = sb.color_values {
         return cv.clone();
     }
-    fn collect(nodes: &[TreemapNode], out: &mut Vec<f64>) {
-        for n in nodes {
-            if n.children.is_empty() {
-                out.push(n.resolved_value());
-            } else {
-                collect(&n.children, out);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    collect(&sb.roots, &mut out);
-    out
+    crate::plot::treemap::leaf_values(&sb.roots)
 }
 
 pub(crate) fn compute_sunburst_value_range(sb: &SunburstPlot) -> (f64, f64) {

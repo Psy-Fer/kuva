@@ -1,10 +1,14 @@
-//! Treemaps with many tiles must lay out without deep recursion.
+//! Treemaps and sunbursts with many tiles or a very deep hierarchy must lay
+//! out, render, clone and drop without deep recursion.
 
 mod hostile;
 
 use hostile::{bounded, render};
-use kuva::plot::treemap::{TreemapLayout, TreemapNode, TreemapPlot};
+use kuva::backend::svg::SvgBackend;
+use kuva::plot::sunburst::{SunburstColorMode, SunburstPlot};
+use kuva::plot::treemap::{ColorMap, TreemapColorMode, TreemapLayout, TreemapNode, TreemapPlot};
 use kuva::render::plots::Plot;
+use kuva::render::{layout::Layout, render::render_multiple};
 
 fn one_big_many_small(n: usize) -> TreemapPlot {
     let mut tm = TreemapPlot::new().with_node(TreemapNode::leaf("big", 1e7));
@@ -40,4 +44,128 @@ fn many_equal_tiles_lay_out_with_every_algorithm() {
         });
         assert!(svg.contains("<svg"));
     }
+}
+
+const DEEP: usize = 100_000;
+const SMALL_STACK: usize = 256 * 1024;
+
+/// A single-child chain `depth` levels deep, built bottom-up without
+/// recursion. Inner nodes take their value from the leaf.
+fn chain(depth: usize) -> TreemapNode {
+    let mut node = TreemapNode::leaf_colored("leaf", 3.0, "#336699");
+    for i in 0..depth {
+        node = TreemapNode::new(format!("n{i}"), vec![node]);
+    }
+    node
+}
+
+#[test]
+fn deep_chain_treemap_renders_in_every_mode() {
+    // Value resolution, leaf collection, tile collection and the drop at the
+    // end of render_multiple all used to recurse once per level.
+    for algo in 0..3 {
+        for color in 0..3 {
+            for max_depth in [None, Some(0), Some(50)] {
+                let svg = bounded(SMALL_STACK, move || {
+                    let layout = match algo {
+                        0 => TreemapLayout::Squarify,
+                        1 => TreemapLayout::SliceDice,
+                        _ => TreemapLayout::Binary,
+                    };
+                    let mode = match color {
+                        0 => TreemapColorMode::ByParent,
+                        1 => TreemapColorMode::ByValue(ColorMap::Viridis),
+                        _ => TreemapColorMode::Explicit,
+                    };
+                    let mut tm = TreemapPlot::new()
+                        .with_node(chain(DEEP))
+                        .with_layout(layout)
+                        .with_color_mode(mode)
+                        .with_tooltips(true);
+                    if let Some(md) = max_depth {
+                        tm = tm.with_max_depth(md);
+                    }
+                    render(Plot::Treemap(tm))
+                });
+                assert!(svg.contains("<rect"), "{algo} {color} {max_depth:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn deep_chain_sunburst_renders_in_every_mode() {
+    for color in 0..3 {
+        for max_depth in [None, Some(0), Some(50)] {
+            let svg = bounded(SMALL_STACK, move || {
+                let mode = match color {
+                    0 => SunburstColorMode::ByParent,
+                    1 => SunburstColorMode::ByValue(ColorMap::Viridis),
+                    _ => SunburstColorMode::Explicit,
+                };
+                let mut sb = SunburstPlot::new()
+                    .with_node(chain(DEEP))
+                    .with_color_mode(mode)
+                    .with_tooltips(true);
+                if let Some(md) = max_depth {
+                    sb = sb.with_max_depth(md);
+                }
+                render(Plot::Sunburst(sb))
+            });
+            assert!(svg.contains("<path"), "{color} {max_depth:?}");
+        }
+    }
+}
+
+#[test]
+fn deep_chain_clones_and_drops() {
+    bounded(SMALL_STACK, || {
+        let tm = TreemapPlot::new().with_node(chain(DEEP));
+        let sb = SunburstPlot::new().with_node(chain(DEEP));
+        let (tm2, sb2) = (tm.clone(), sb.clone());
+        drop((tm, sb));
+        drop((tm2, sb2));
+    });
+}
+
+#[test]
+fn clone_keeps_the_tree() {
+    let mut a = TreemapNode::leaf("a", 1.0);
+    a.color = Some("red".into());
+    let tree = TreemapNode::new(
+        "root",
+        vec![
+            TreemapNode::with_value("x", 7.0, vec![a, TreemapNode::leaf("b", 2.0)]),
+            TreemapNode::leaf("y", 3.0),
+            TreemapNode::new(
+                "z",
+                vec![TreemapNode::new("z1", vec![TreemapNode::leaf("z2", 4.0)])],
+            ),
+        ],
+    );
+    assert_eq!(format!("{:?}", tree.clone()), format!("{tree:?}"));
+    let leaf = TreemapNode::leaf_colored("only", 5.0, "blue");
+    assert_eq!(format!("{:?}", leaf.clone()), format!("{leaf:?}"));
+}
+
+#[test]
+fn deep_chain_on_a_large_canvas_renders() {
+    // Each level pads its children by at least 1 px (and parent labels take
+    // more), so the canvas size limits how many levels get tiles. A 5,000 px
+    // canvas without parent labels gives about 2,500 levels, which the
+    // recursive tile collection couldn't fit on this stack.
+    let svg = bounded(SMALL_STACK, || {
+        let plots = vec![Plot::Treemap(
+            TreemapPlot::new()
+                .with_node(chain(DEEP))
+                .with_show_labels(false)
+                .with_show_parent_labels(false),
+        )];
+        let layout = Layout::auto_from_plots(&plots)
+            .with_width(5000.0)
+            .with_height(5000.0);
+        SvgBackend.render_scene(&render_multiple(plots, layout))
+    });
+    let n = svg.matches("<rect").count();
+    assert!(n > 2_000, "{n}");
 }
