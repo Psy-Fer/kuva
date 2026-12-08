@@ -1312,8 +1312,9 @@ impl Layout {
             if let Plot::PhyloTree(t) = plot {
                 if t.legend_label.is_some() {
                     has_legend = true;
-                    for (node_id, _) in &t.clade_colors {
-                        let lbl = t.nodes[*node_id].label.as_deref().unwrap_or("");
+                    // Ids outside `nodes` get no legend entry.
+                    for node in t.clade_colors.iter().filter_map(|(id, _)| t.nodes.get(*id)) {
+                        let lbl = node.label.as_deref().unwrap_or("");
                         note_legend_label(&mut max_label_len, &mut label_needs, lbl, 0);
                     }
                 }

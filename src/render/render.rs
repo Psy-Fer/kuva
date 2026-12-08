@@ -1570,6 +1570,29 @@ fn add_series(series: &SeriesPlot, scene: &mut Scene, computed: &ComputedLayout,
 }
 
 fn add_bar(bar: &BarPlot, scene: &mut Scene, computed: &ComputedLayout) {
+    if let Some(labels) = &bar.legend_label {
+        let bars = bar.groups.first().map_or(0, |g| g.bars.len());
+        if bars == 0 {
+            scene.warn(
+                "bar.legend_mismatch",
+                format!(
+                    "bar plot has {} legend labels but no bars, so the legend is empty",
+                    labels.len()
+                ),
+            );
+        } else if labels.len() != bars {
+            scene.warn(
+                "bar.legend_mismatch",
+                format!(
+                    "bar plot has {} legend labels for {} bars in its first group; \
+                     the legend lists only the first {}",
+                    labels.len(),
+                    bars,
+                    labels.len().min(bars)
+                ),
+            );
+        }
+    }
     let err_stroke = if computed.bw_mode {
         Color::from("#1a1a1a")
     } else {
@@ -13161,20 +13184,14 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
     for plot in plots {
         match plot {
             Plot::Bar(barplot) => {
-                if let Some(label) = barplot.legend_label.clone() {
-                    for (i, barval) in barplot
-                        .groups
-                        .first()
-                        .expect("BarPlot legend requires at least one group")
-                        .bars
-                        .iter()
-                        .enumerate()
-                    {
+                // One entry per bar of the first group that has a label. A
+                // plot with no groups, or with more or fewer labels than bars,
+                // gets entries only for the pairs that exist; add_bar warns.
+                if let (Some(labels), Some(first)) = (&barplot.legend_label, barplot.groups.first())
+                {
+                    for (label, barval) in labels.iter().zip(&first.bars) {
                         entries.push(LegendEntry {
-                            label: label
-                                .get(i)
-                                .expect("BarPlot legend label count does not match bar count")
-                                .to_string(),
+                            label: label.clone(),
                             color: barval.color.clone(),
                             shape: LegendShape::Rect,
                             dasharray: None,
@@ -13697,8 +13714,13 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
             }
             Plot::PhyloTree(t) => {
                 if t.legend_label.is_some() {
+                    // An id outside `nodes` colours nothing in add_phylo_tree,
+                    // so it gets no legend entry either.
                     for (node_id, color) in &t.clade_colors {
-                        let label = t.nodes[*node_id]
+                        let Some(node) = t.nodes.get(*node_id) else {
+                            continue;
+                        };
+                        let label = node
                             .label
                             .clone()
                             .unwrap_or_else(|| format!("Node {}", node_id));
