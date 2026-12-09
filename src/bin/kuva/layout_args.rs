@@ -73,12 +73,14 @@ pub struct BaseArgs {
     #[arg(long, requires = "terminal", help_heading = "Terminal")]
     pub term_bg: Option<String>,
 
-    /// Override terminal width in columns (default: $COLUMNS or 80).
-    #[arg(long, requires = "terminal", help_heading = "Terminal")]
+    /// Override terminal width in columns, 1 to 2000 (default: $COLUMNS or 80, at most 2000).
+    #[arg(long, requires = "terminal", help_heading = "Terminal",
+          value_parser = clap::value_parser!(u16).range(1..=kuva::backend::terminal::MAX_TERM_COLS as i64))]
     pub term_width: Option<u16>,
 
-    /// Override terminal height in rows (default: $LINES or 24).
-    #[arg(long, requires = "terminal", help_heading = "Terminal")]
+    /// Override terminal height in rows, 1 to 1000 (default: $LINES or 24, at most 1000).
+    #[arg(long, requires = "terminal", help_heading = "Terminal",
+          value_parser = clap::value_parser!(u16).range(1..=kuva::backend::terminal::MAX_TERM_ROWS as i64))]
     pub term_height: Option<u16>,
 
     /// Uniform scale factor for all plot chrome: fonts, margins, tick marks, legend geometry.

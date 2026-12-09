@@ -159,6 +159,24 @@ can check `FontInfo::restricted_embedding`.
   may be at most 256 characters (`kuva::fonts::MAX_COLLECTION_FACES`, `MAX_FAMILY_NAME_CHARS`).
   A collection over the limit, or listing one face twice, fails to register with an error; a
   longer name record is ignored.
+- **Name records are limited.** A font file's family, style, full and PostScript name records
+  (name IDs 1, 2, 4, 6, 16 and 17) may number at most 65,536 and hold at most 4 MiB, counted
+  once per face (`kuva::fonts::MAX_NAME_RECORDS`, `MAX_NAME_RECORD_BYTES`). Registration and the
+  PDF backend's font database decode them once per face, so a collection whose faces share one
+  large `name` table counts it for every face. Real fonts have tens to a few hundred per face. A
+  file over either limit fails to register with an error.
+- **A TrueType glyph may expand to at most 1,024 outlines** through composite glyphs
+  (`kuva::fonts::MAX_GLYPH_COMPONENTS`). Accented letters are built from two to five. A glyph
+  whose parts each use the next level several times grows exponentially, and outlining it would
+  never finish. The check runs the first time the face is used; a face with such a glyph, or one
+  that uses itself, is not handed to PNG, PDF or SVG embedding and draws as DejaVu Sans, with a
+  warning. Layout never outlines glyphs: cap and x heights come from the bounding boxes stored
+  in the `glyf` table, or from the OS/2 table.
+- **CFF outlines are not checked.** OpenType fonts with CFF outlines (`.otf` files starting
+  with `OTTO`) can nest charstring subroutines in the same exponential way, and that is not
+  detected yet. Layout and SVG output don't outline them, but PNG loads every glyph of a font it
+  draws and PDF outlines the glyphs it uses, so a crafted CFF font can still hang those. Only
+  register CFF fonts you trust.
 - **A font file may be at most 512 MiB** (`kuva::fonts::MAX_FONT_FILE_BYTES`). The largest
   common fonts, CJK collections, are a few hundred MiB at most. A larger file fails to register
   with an error.

@@ -55,6 +55,16 @@ A few inputs are refused outright rather than drawn differently:
 - **PNG size.** The PNG backend draws at most `MAX_RASTER_PIXELS` (2^28, about 16,384 x 16,384) pixels after scaling. A larger image is an `Err` from `RasterBackend::render_scene` and the one-call PNG helpers, and an error message from the CLI. Use a smaller `--width`/`--height` or `--scale`, or SVG output.
 - **CLI matrices.** A heatmap or clustermap input, and the matrix pivoted from long-format input (`heatmap --long-format`, `rose --group-by`, `surface3d`), may have at most 1,000,000 cells.
 - **CLI parquet input.** A parquet file may give at most 100,000,000 cells (rows times selected columns) and 2 GiB of cell text. A parquet file declares its own row count, and its encodings can describe millions of rows in a few bytes, so a small file can expand to far more data than its size suggests. See [Parquet input](../cli/index.md#parquet-input).
-- **Fonts.** Collections over 1,024 faces, or listing a face twice, fail to register. See [Fonts](./fonts.md#limits).
+- **Fonts.** Collections over 1,024 faces, or listing a face twice, fail to register, and so do files over 512 MiB or with more name records than the limits allow. See [Fonts](./fonts.md#limits).
+- **CLI terminal size.** `--term-width` may be at most 2000 and `--term-height` at most 1000.
+
+## Size limits that change the output
+
+These print nothing to `Scene::warnings`; the output just leaves the oversized part out or draws it more simply.
+
+- **PNG text.** A glyph bitmap with more pixels than four times the canvas (or 1,000,000 on a small canvas) is not drawn. Only a font size far beyond the canvas reaches it.
+- **PNG math** (`typst-math`). A typeset `$...$` label whose image would have more than `MAX_MATH_PIXMAP_PIXELS` (2^24, for example 8,192 x 2,048) pixels is drawn as plain Unicode text instead, with a one-time message on stderr. SVG and PDF output are not limited this way.
+- **Terminal size.** `TerminalBackend` draws at most `MAX_TERM_COLS` x `MAX_TERM_ROWS` (2000 x 1000) cells, and `Layout::with_term_rows` keeps at most 1000; larger sizes are drawn at the limit.
+- **Fonts.** A registered TrueType face with a glyph built from more than 1,024 outlines draws as DejaVu Sans. See [Fonts](./fonts.md#limits).
 
 Some older checks still print straight to stderr instead of recording a warning: heatmap bin edges that don't fit the data, sequence logo input problems, `$...$` labels the math typesetter refuses, and a log axis with no positive data. They will move to `Scene::warnings` over time.

@@ -245,9 +245,15 @@ impl FontMetrics {
             (u32::from(units_per_em) * MAX_METRIC_EM).min(u32::from(u16::MAX)) as u16;
         let max_i16 = i16::try_from(max_units).unwrap_or(i16::MAX);
         let clamp_v = |v: i16| v.clamp(-max_i16, max_i16);
+        // Advances straight from `hmtx`. `glyph_hor_advance` adds the variation
+        // delta for a variable font, and for one without an HVAR table it gets
+        // that delta by outlining the glyph, which a crafted font can make
+        // endless (see `glyph_top` below). kuva uses a variable font's default
+        // instance only, where every delta is 0, so `hmtx` gives the same value.
+        let hmtx_advance = |g: ttf_parser::GlyphId| face.tables().hmtx.and_then(|h| h.advance(g));
         let advance = |c: char| {
             face.glyph_index(c)
-                .and_then(|g| face.glyph_hor_advance(g))
+                .and_then(hmtx_advance)
                 .map(|a| a.min(max_units))
         };
         let mut advances: Box<[u16; 0x10000]> = vec![0u16; 0x10000]
@@ -285,18 +291,22 @@ impl FontMetrics {
                 continue; // surrogates
             };
             let glyph = subtables.iter().find_map(|s| s.glyph_index(u32::from(c)));
-            if let Some(a) = glyph.and_then(|g| face.glyph_hor_advance(g)) {
+            if let Some(a) = glyph.and_then(hmtx_advance) {
                 advances[cp as usize] = a.min(max_units);
             }
         }
 
         let ascent = face.ascender();
-        // Cap and x height from the 'H' and 'x' outlines (DejaVu's OS/2 table omits
-        // them), then OS/2, then a derived value.
+        // Cap and x height from the bounding boxes stored for 'H' and 'x' in the
+        // `glyf` table (DejaVu's OS/2 table omits them), then OS/2, then a
+        // derived value. The glyphs are not outlined: `glyph_bounding_box` does
+        // that, and a composite glyph whose parts each use the next level several
+        // times costs exponential time in the 32 levels ttf-parser allows, so a
+        // crafted font of a few hundred bytes could hang layout. A CFF font has
+        // no stored boxes and uses OS/2.
         let glyph_top = |ch: char| {
-            face.glyph_index(ch)
-                .and_then(|g| face.glyph_bounding_box(g))
-                .map(|bb| bb.y_max)
+            let glyf = face.tables().glyf?;
+            glyf.bbox(face.glyph_index(ch)?).map(|bb| bb.y_max)
         };
         let cap_height = glyph_top('H')
             .or_else(|| face.capital_height())
@@ -1027,6 +1037,36 @@ mod tests {
         let m = FontMetrics::from_face(&ttf_parser::Face::parse(&bytes, 0).unwrap());
         assert_eq!(m.advances[0x41], 300);
         assert_eq!(m.advances[0x43], 0);
+    }
+
+    /// Finding 018AZmvj: measuring a face outlined 'H' and 'x' to find the cap
+    /// and x heights. Here both map to a composite glyph that expands to 4^30
+    /// outlines, which never finished. The stored bounding box is read instead.
+    #[cfg(feature = "custom_fonts")]
+    #[test]
+    fn from_face_does_not_outline_glyphs() {
+        use test_font::{cmap, font_spec, format12, Spec};
+        let groups: Vec<(u32, u32, u32)> = (0x20..=0x7E).map(|c| (c, c, 31)).collect();
+        let bytes = font_spec(
+            "Kuva Exponential Metrics",
+            cmap(1, format12(&groups)),
+            &Spec {
+                advances: vec![600; 32],
+                square: Some(700),
+                composites: (1..=30).map(|prev| vec![prev; 4]).collect(),
+                ..Spec::default()
+            },
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
+            let _ = tx.send(FontMetrics::from_face(&face).vmetrics);
+        });
+        let v = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("measuring the face did not finish within 10 seconds");
+        // The composite's stored box is that of the 700-unit square.
+        assert_eq!((v.cap_height, v.x_height), (700, 700));
     }
 
     /// The advance table the cmap probe fills equals the one the old code built

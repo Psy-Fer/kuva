@@ -733,6 +733,22 @@ mod typst_tier {
         let result = (|| {
             let doc = compile(label, size_pt, color)?;
             let page = doc.pages.first()?;
+            // The em limits in `compile` grow with the font size, and the scale
+            // multiplies both sides again, so the pixmap gets its own limit.
+            let ppp = f64::from(pixels_per_pt);
+            let w_px = (page.frame.width().to_pt() * ppp).ceil();
+            let h_px = (page.frame.height().to_pt() * ppp).ceil();
+            let pixels = w_px * h_px;
+            if pixels.is_nan() || pixels > MAX_MATH_PIXMAP_PIXELS as f64 {
+                if warn_once(label) {
+                    eprintln!(
+                        "kuva: typeset math in label {label:?} would be a {w_px} x {h_px} pixel \
+                         image, more than the {MAX_MATH_PIXMAP_PIXELS} pixels allowed. \
+                         Falling back to plain Unicode."
+                    );
+                }
+                return None;
+            }
             let baseline_pt =
                 first_baseline_pt(&page.frame).unwrap_or_else(|| page.frame.height().to_pt());
             let pixmap = typst_render::render(page, pixels_per_pt);
@@ -748,6 +764,12 @@ mod typst_tier {
         }
         result
     }
+
+    /// Most pixels one math label's PNG image may have (2^24, a 64 MiB RGBA
+    /// buffer): for example 8,192 x 2,048. A title at 18 pt at scale 2 is a
+    /// few hundred pixels tall; past this the label is drawn as plain
+    /// Unicode text instead.
+    pub const MAX_MATH_PIXMAP_PIXELS: u64 = 1 << 24;
 
     /// Largest fragment accepted, in em of the label's font size. A label
     /// passing [`typst_math_allowed`] stays far inside this; it is a backstop
@@ -1002,6 +1024,22 @@ mod typst_tier {
             assert!(render_label_pixmap(label, 12.0, None, 1.0).is_none());
         }
 
+        /// Finding 018DfPsd: the em limits grow with the font size, so a big
+        /// enough size gave a pixmap of gigabytes. `$x$` at 2,000 pt is
+        /// 2,344 x 2,566 px (measured, margin included), so at 4,000 pt it is
+        /// about 24 million pixels, over the 2^24 limit; old code allocated
+        /// about 100 MB for it, so the test stays cheap.
+        #[test]
+        fn math_pixmaps_over_the_pixel_limit_are_refused() {
+            let big = render_label_pixmap("$x$", 4000.0, None, 1.0);
+            assert!(big.is_none());
+            let ok = render_label_pixmap("$x$", 2000.0, None, 1.0).expect("under the limit");
+            let px = u64::from(ok.width_px) * u64::from(ok.height_px);
+            assert!(px > MAX_MATH_PIXMAP_PIXELS / 8, "{px}");
+            // The SVG fragment has no pixel buffer and is still typeset.
+            assert!(render_label_svg("$x$", 4000.0, None).is_some());
+        }
+
         #[test]
         fn hostile_colours_still_render_with_the_default_fill() {
             for bad in HOSTILE {
@@ -1014,7 +1052,9 @@ mod typst_tier {
 }
 
 #[cfg(feature = "typst-math")]
-pub use typst_tier::{render_label_pixmap, render_label_svg, MathPixmap, MathSvg};
+pub use typst_tier::{
+    render_label_pixmap, render_label_svg, MathPixmap, MathSvg, MAX_MATH_PIXMAP_PIXELS,
+};
 
 /// Margin baked into every typeset fragment, in em (× the label's font
 /// size). Needed so `height: auto` pages don't clip descenders and italic

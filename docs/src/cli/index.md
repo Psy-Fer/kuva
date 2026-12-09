@@ -292,8 +292,8 @@ kuva volcano hits.tsv --gene gene --log2fc log2fc --pvalue pvalue --legend --int
 | Flag | Default | Description |
 |---|---|---|
 | `--terminal` | off | Render directly in the terminal using Unicode braille and block characters; mutually exclusive with `-o` |
-| `--term-width <N>` | *(auto)* | Terminal width in columns (overrides auto-detect) |
-| `--term-height <N>` | *(auto)* | Terminal height in rows (overrides auto-detect) |
+| `--term-width <N>` | *(auto)* | Terminal width in columns, 1 to 2000 (overrides auto-detect) |
+| `--term-height <N>` | *(auto)* | Terminal height in rows, 1 to 1000 (overrides auto-detect) |
 
 Terminal output uses Unicode braille dots (U+2800–U+28FF) for scatter points and continuous curves, full-block characters (`█`) for bar and histogram fills, and ANSI 24-bit colour. Terminal dimensions are auto-detected from the current tty; pass `--term-width` and `--term-height` to override (useful in scripts or when piping).
 

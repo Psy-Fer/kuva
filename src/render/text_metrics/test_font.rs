@@ -54,6 +54,12 @@ pub struct Spec {
     /// When set, adds `glyf` and `loca` tables in which glyph 1 is a square
     /// of this many font units (glyph 0 stays empty).
     pub square: Option<i16>,
+    /// With `square`: composite glyphs numbered from 2, each listing the glyphs
+    /// it is built from. `advances` must have an entry for each.
+    pub composites: Vec<Vec<u16>>,
+    /// Copies of the family-name record added to the `name` table, all
+    /// pointing at the same string.
+    pub extra_family_records: u16,
 }
 
 impl Default for Spec {
@@ -64,6 +70,8 @@ impl Default for Spec {
             advances: vec![500, 500],
             name_padding: 0,
             square: None,
+            composites: Vec::new(),
+            extra_family_records: 0,
         }
     }
 }
@@ -110,16 +118,22 @@ pub fn font_spec(family: &str, cmap: Vec<u8>, spec: &Spec) -> Vec<u8> {
         .encode_utf16()
         .flat_map(|u| u.to_be_bytes())
         .collect();
+    let records = 1 + spec.extra_family_records;
     let mut name = Vec::new();
     name.extend(be16(0)); // format
-    name.extend(be16(1)); // count
-    name.extend(be16(6 + 12)); // string offset
-    name.extend(be16(3)); // platform: Windows
-    name.extend(be16(1)); // encoding: Unicode BMP
-    name.extend(be16(0x0409)); // language: en-US
-    name.extend(be16(1)); // name id: family
-    name.extend(be16(utf16.len() as u16));
-    name.extend(be16(0));
+    name.extend(be16(records)); // count
+    let storage = 6 + 12 * u32::from(records);
+    // The string offset is 16 bits: at most 5,460 records in this layout.
+    name.extend(be16(u16::try_from(storage).expect("too many name records"))); // string offset
+    for i in 0..records {
+        name.extend(be16(3)); // platform: Windows
+        name.extend(be16(1)); // encoding: Unicode BMP
+                              // language: en-US for the first, French (Canada) for the copies
+        name.extend(be16(if i == 0 { 0x0409 } else { 0x0C0C }));
+        name.extend(be16(1)); // name id: family
+        name.extend(be16(utf16.len() as u16));
+        name.extend(be16(0));
+    }
     name.extend(utf16);
     name.resize(name.len() + name_padding, 0);
 
@@ -140,14 +154,29 @@ pub fn font_spec(family: &str, cmap: Vec<u8>, spec: &Spec) -> Vec<u8> {
         for v in [0, 0, side, 0] {
             glyph.extend(v.to_be_bytes()); // y deltas
         }
-        // Short loca: offsets / 2, glyph 0 empty, glyph 1 the square, the
-        // rest empty after it.
-        let half = (glyph.len() / 2) as u16;
+        // Short loca: offsets / 2, glyph 0 empty, glyph 1 the square, then
+        // the composites, the rest empty after them.
         let mut loca = Vec::new();
         loca.extend(be16(0));
         loca.extend(be16(0));
-        for _ in 1..advances.len() {
-            loca.extend(be16(half));
+        loca.extend(be16((glyph.len() / 2) as u16));
+        for parts in &spec.composites {
+            glyph.extend(be16(u16::MAX)); // -1 contours: composite
+            for v in [0, 0, side, side] {
+                glyph.extend(v.to_be_bytes()); // bounding box
+            }
+            for (i, &part) in parts.iter().enumerate() {
+                // Byte offsets that are x/y values, more components unless last.
+                let more = if i + 1 < parts.len() { 0x0020 } else { 0 };
+                glyph.extend(be16(0x0002 | more));
+                glyph.extend(be16(part));
+                glyph.extend([0, 0]); // x and y offsets
+            }
+            loca.extend(be16((glyph.len() / 2) as u16));
+        }
+        let end = (glyph.len() / 2) as u16;
+        for _ in (2 + spec.composites.len())..advances.len() {
+            loca.extend(be16(end));
         }
         tables.push((b"glyf", glyph));
         tables.push((b"head", head));

@@ -163,6 +163,8 @@ pub(crate) struct Face {
     /// walks the whole cmap, which made registering a directory of hundreds of
     /// faces take a second when most of them are never drawn.
     metrics: OnceLock<Arc<FontMetrics>>,
+    /// Whether the face passed [`glyph_components_ok`], checked on first use.
+    outlines_ok: OnceLock<bool>,
     /// The face parsed for the PNG rasteriser, built on first use. `None` when
     /// fontdue cannot read a face ttf-parser could (it then draws as DejaVu).
     #[cfg(feature = "png")]
@@ -183,9 +185,28 @@ impl fmt::Debug for Face {
 }
 
 impl Face {
-    /// The font file's bytes, read on first use (see [`FontFile::bytes`]).
+    /// The font file's bytes, read on first use (see [`FontFile::bytes`]), or
+    /// `None` when this face's glyphs fail [`glyph_components_ok`]. The PNG
+    /// rasteriser outlines every glyph of a font when it loads it, and the PDF
+    /// backend and browsers outline the glyphs they draw, so such a face is not
+    /// handed to any of them: it draws as the bundled DejaVu Sans, with a warning.
     fn bytes(&self) -> Option<&Arc<[u8]>> {
-        self.file.bytes()
+        let bytes = self.file.bytes()?;
+        let ok = *self.outlines_ok.get_or_init(|| {
+            let ok = ttf_parser::Face::parse(bytes, self.index)
+                .map(|face| glyph_components_ok(&face))
+                .unwrap_or(true);
+            if !ok {
+                eprintln!(
+                    "kuva: warning: font family {:?} has a glyph built from more than \
+                     {MAX_GLYPH_COMPONENTS} component outlines (or one that uses itself); \
+                     its text is drawn in DejaVu Sans",
+                    self.info.family
+                );
+            }
+            ok
+        });
+        ok.then_some(bytes)
     }
 
     /// This face's text metrics, measured once on first use. A face whose file
@@ -487,6 +508,10 @@ pub fn registered_fonts() -> Vec<FontInfo> {
 pub(crate) fn registered_sources() -> Vec<(Arc<[u8]>, Vec<u32>)> {
     let mut files: Vec<(Arc<FontFile>, Vec<u32>)> = Vec::new();
     for face in read_registry().iter() {
+        // Also reads and checks the file.
+        if face.bytes().is_none() {
+            continue;
+        }
         match files
             .iter_mut()
             .find(|(file, _)| Arc::ptr_eq(file, &face.file))
@@ -652,6 +677,7 @@ fn insert(file: Arc<FontFile>, infos: Vec<FontInfo>) -> Vec<FontInfo> {
             file: Arc::clone(&file),
             index,
             metrics: OnceLock::new(),
+            outlines_ok: OnceLock::new(),
             #[cfg(feature = "png")]
             raster: OnceLock::new(),
             #[cfg(feature = "embed_font")]
@@ -691,14 +717,70 @@ fn parse_faces(data: &[u8], origin: &str) -> Result<Vec<FontInfo>, FontError> {
         check_collection(&offsets).map_err(parse_err)?;
     }
     let mut infos = Vec::with_capacity(count as usize);
+    let mut names = NameBudget::new();
     for index in 0..count {
         let face = ttf_parser::Face::parse(data, index).map_err(|e| parse_err(e.to_string()))?;
-        infos.push(face_info(&face, origin)?);
+        infos.push(face_info(&face, origin, &mut names)?);
     }
     Ok(infos)
 }
 
-fn face_info(face: &ttf_parser::Face, origin: &str) -> Result<FontInfo, FontError> {
+/// What is left of a font file's name-record allowance (see
+/// [`MAX_NAME_RECORDS`]), shared by all its faces.
+struct NameBudget {
+    records: usize,
+    bytes: usize,
+}
+
+impl NameBudget {
+    fn new() -> Self {
+        NameBudget {
+            records: MAX_NAME_RECORDS,
+            bytes: MAX_NAME_RECORD_BYTES,
+        }
+    }
+
+    /// Take this face's name records from the allowance, or say why it is spent.
+    fn take(&mut self, face: &ttf_parser::Face) -> Result<(), String> {
+        use ttf_parser::name_id;
+        for name in face.names() {
+            if !matches!(
+                name.name_id,
+                name_id::FAMILY
+                    | name_id::SUBFAMILY
+                    | name_id::FULL_NAME
+                    | name_id::POST_SCRIPT_NAME
+                    | name_id::TYPOGRAPHIC_FAMILY
+                    | name_id::TYPOGRAPHIC_SUBFAMILY
+            ) {
+                continue;
+            }
+            self.records = self.records.checked_sub(1).ok_or_else(|| {
+                format!(
+                    "its faces have more than {MAX_NAME_RECORDS} family, style and \
+                     full-name records"
+                )
+            })?;
+            self.bytes = self.bytes.checked_sub(name.name.len()).ok_or_else(|| {
+                format!(
+                    "its faces' family, style and full-name records add up to more than \
+                     {MAX_NAME_RECORD_BYTES} bytes"
+                )
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn face_info(
+    face: &ttf_parser::Face,
+    origin: &str,
+    names: &mut NameBudget,
+) -> Result<FontInfo, FontError> {
+    names.take(face).map_err(|reason| FontError::Parse {
+        origin: origin.to_string(),
+        reason,
+    })?;
     let family = family_name(face).ok_or_else(|| FontError::NoFamilyName {
         origin: origin.to_string(),
     })?;
@@ -727,6 +809,24 @@ const MAX_HEADER_FILE_BYTES: u64 = 64 << 20;
 /// Largest font file [`register_font_file`] reads, 512 MiB. The largest
 /// common fonts, CJK collections, are a few hundred MiB at most.
 pub const MAX_FONT_FILE_BYTES: u64 = 512 << 20;
+
+/// Most family, style, full-name and PostScript-name records (name IDs 1, 2,
+/// 4, 6, 16 and 17) a font file may have, over all its faces. These are the
+/// records registration and the PDF backend's font database decode, once per
+/// face, so a collection whose faces share one large `name` table counts it
+/// once per face. Real fonts have tens to a few hundred per face.
+pub const MAX_NAME_RECORDS: usize = 65_536;
+
+/// Most bytes those records ([`MAX_NAME_RECORDS`]) may hold, over all faces of
+/// a font file: 4 MiB. Real fonts have a few KiB per face.
+pub const MAX_NAME_RECORD_BYTES: usize = 4 << 20;
+
+/// Most glyph outlines one TrueType glyph may expand to through composite
+/// glyphs (a glyph built from other glyphs, which may be composites too).
+/// Accented letters use two to five; a glyph whose parts each use the next
+/// level several times expands exponentially. A face with a glyph over this,
+/// or one that uses itself, draws as the bundled DejaVu Sans.
+pub const MAX_GLYPH_COMPONENTS: u64 = 1024;
 
 /// Most faces a font collection (TTC/OTC) may hold. Large collections have
 /// tens to a few hundred.
@@ -794,6 +894,7 @@ fn read_face_infos(mut file: std::fs::File, path: &Path) -> Option<Vec<FontInfo>
 
     let origin = path.display().to_string();
     let mut infos = Vec::with_capacity(face_offsets.len());
+    let mut names = NameBudget::new();
     for offset in face_offsets {
         let dir = read_at(offset, 12)?;
         let num_tables = u64::from(u16::from_be_bytes([dir[4], dir[5]]));
@@ -823,7 +924,7 @@ fn read_face_infos(mut file: std::fs::File, path: &Path) -> Option<Vec<FontInfo>
             ..Default::default()
         })
         .ok()?;
-        infos.push(face_info(&face, &origin).ok()?);
+        infos.push(face_info(&face, &origin, &mut names).ok()?);
     }
     Some(infos)
 }
@@ -860,6 +961,108 @@ fn family_name(face: &ttf_parser::Face) -> Option<String> {
         }
     }
     None
+}
+
+/// Does every glyph of a TrueType face expand to at most
+/// [`MAX_GLYPH_COMPONENTS`] outlines, with no glyph using itself? Each glyph's
+/// expansion is counted once from its parts' counts, so this costs time linear
+/// in the size of the `glyf` table however the glyphs nest. Faces without a
+/// `glyf` table (CFF outlines) pass: their charstrings are not checked.
+fn glyph_components_ok(face: &ttf_parser::Face) -> bool {
+    use ttf_parser::{head::IndexToLocationFormat, Tag};
+    let raw = face.raw_face();
+    let (Some(glyf), Some(loca)) = (
+        raw.table(Tag::from_bytes(b"glyf")),
+        raw.table(Tag::from_bytes(b"loca")),
+    ) else {
+        return true;
+    };
+    let long = face.tables().head.index_to_location_format == IndexToLocationFormat::Long;
+    let n = usize::from(face.number_of_glyphs());
+    let offset = |i: usize| -> Option<usize> {
+        if long {
+            let b = loca.get(i * 4..i * 4 + 4)?;
+            Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        } else {
+            let b = loca.get(i * 2..i * 2 + 2)?;
+            Some(usize::from(u16::from_be_bytes([b[0], b[1]])) * 2)
+        }
+    };
+    // The glyphs a composite glyph is built from. Empty for a simple glyph or
+    // one that can't be read (ttf-parser draws nothing for those parts).
+    let parts = |g: usize| -> Vec<usize> {
+        let mut out = Vec::new();
+        let (Some(start), Some(end)) = (offset(g), offset(g + 1)) else {
+            return out;
+        };
+        let Some(data) = glyf.get(start..end) else {
+            return out;
+        };
+        if data.len() < 10 || i16::from_be_bytes([data[0], data[1]]) >= 0 {
+            return out;
+        }
+        let mut at = 10;
+        while let Some(b) = data.get(at..at + 4) {
+            let flags = u16::from_be_bytes([b[0], b[1]]);
+            out.push(usize::from(u16::from_be_bytes([b[2], b[3]])));
+            at += 4;
+            at += if flags & 0x0001 != 0 { 4 } else { 2 };
+            at += if flags & 0x0008 != 0 {
+                2
+            } else if flags & 0x0040 != 0 {
+                4
+            } else if flags & 0x0080 != 0 {
+                8
+            } else {
+                0
+            };
+            if flags & 0x0020 == 0 {
+                break;
+            }
+        }
+        out
+    };
+    const NEW: u64 = 0;
+    const ON_STACK: u64 = u64::MAX;
+    // Expanded outline count per glyph, NEW until visited.
+    let mut count = vec![NEW; n];
+    for root in 0..n {
+        if count[root] != NEW {
+            continue;
+        }
+        // Depth-first with an explicit stack: (glyph, its parts, next part).
+        count[root] = ON_STACK;
+        let mut stack = vec![(root, parts(root), 0usize)];
+        while let Some((g, ps, next)) = stack.last_mut() {
+            if let Some(&p) = ps.get(*next) {
+                *next += 1;
+                if p >= n {
+                    continue;
+                }
+                match count[p] {
+                    ON_STACK => return false, // uses itself
+                    NEW => {
+                        count[p] = ON_STACK;
+                        let pp = parts(p);
+                        stack.push((p, pp, 0));
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let g = *g;
+            let total = ps
+                .iter()
+                .filter(|&&p| p < n)
+                .fold(1u64, |acc, &p| acc.saturating_add(count[p]));
+            if total > MAX_GLYPH_COMPONENTS {
+                return false;
+            }
+            count[g] = total;
+            stack.pop();
+        }
+    }
+    true
 }
 
 fn is_font_file(path: &Path) -> bool {
@@ -1082,6 +1285,56 @@ mod tests {
             other => panic!("{other:?}"),
         }
         std::fs::remove_file(&path).ok();
+    }
+
+    /// A font whose glyphs from 2 on are the given composites (glyph 1 is a
+    /// square), checked with [`glyph_components_ok`].
+    fn components_ok(composites: Vec<Vec<u16>>) -> bool {
+        use crate::render::text_metrics::test_font::{cmap, font_spec, format12, Spec};
+        let n = 2 + composites.len();
+        let bytes = font_spec(
+            "Kuva Components",
+            cmap(1, format12(&[(0x41, 0x5A, 1)])),
+            &Spec {
+                advances: vec![500; n],
+                square: Some(500),
+                composites,
+                ..Spec::default()
+            },
+        );
+        let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
+        assert_eq!(usize::from(face.number_of_glyphs()), n);
+        glyph_components_ok(&face)
+    }
+
+    #[test]
+    fn ordinary_composites_pass_the_component_check() {
+        // An accent stack two levels deep, and no composites at all.
+        assert!(components_ok(vec![vec![1, 1], vec![2, 1, 1]]));
+        assert!(components_ok(vec![]));
+        // Parts that don't exist are drawn as nothing and count as nothing.
+        assert!(components_ok(vec![vec![1, 900]]));
+    }
+
+    #[test]
+    fn the_component_limit_counts_every_outline_once_per_use() {
+        // A glyph of k parts expands to k + 1 outlines (itself and its parts).
+        let k = (MAX_GLYPH_COMPONENTS - 1) as usize;
+        assert!(components_ok(vec![vec![1; k]]));
+        assert!(!components_ok(vec![vec![1; k + 1]]));
+        // Nested: 4 levels of 6 copies is 1 + 6 + 36 + 216 + 1296 = 1555.
+        let nested: Vec<Vec<u16>> = (1..=4).map(|prev| vec![prev; 6]).collect();
+        assert!(!components_ok(nested));
+        // 3 levels of 6 is 259.
+        let nested: Vec<Vec<u16>> = (1..=3).map(|prev| vec![prev; 6]).collect();
+        assert!(components_ok(nested));
+    }
+
+    #[test]
+    fn glyphs_that_use_themselves_fail_the_component_check() {
+        assert!(!components_ok(vec![vec![2]]));
+        // 2 -> 3 -> 2
+        assert!(!components_ok(vec![vec![3], vec![1, 2]]));
     }
 
     /// The header-only reading at registration and the full parse at first use

@@ -54,7 +54,22 @@ fn bitmask_to_char(bits: u8) -> char {
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
+/// Most columns [`TerminalBackend`] draws. A wider terminal is drawn this wide.
+/// A full-screen terminal on an 8K display with a small font is about 1,400
+/// columns.
+pub const MAX_TERM_COLS: usize = 2000;
+
+/// Most rows [`TerminalBackend`] draws (and [`Layout::with_term_rows`] takes).
+/// A taller terminal is drawn this tall.
+///
+/// [`Layout::with_term_rows`]: crate::render::layout::Layout::with_term_rows
+pub const MAX_TERM_ROWS: usize = 1000;
+
 /// Renders a [`Scene`] to a Unicode braille/box-drawing string for terminal display.
+///
+/// The grid is at most [`MAX_TERM_COLS`] x [`MAX_TERM_ROWS`] cells: it holds
+/// several bytes per cell, so a size taken from `COLUMNS` / `LINES` or a
+/// caller could otherwise ask for gigabytes.
 pub struct TerminalBackend {
     /// Number of terminal character columns.
     pub cols: usize,
@@ -75,7 +90,13 @@ impl TerminalBackend {
             .as_deref()
             .map(css_to_rgb)
             .unwrap_or((210, 210, 210));
-        let mut canvas = Canvas::new(self.cols, self.rows, scene.width, scene.height, text_color);
+        let mut canvas = Canvas::new(
+            self.cols.min(MAX_TERM_COLS),
+            self.rows.min(MAX_TERM_ROWS),
+            scene.width,
+            scene.height,
+            text_color,
+        );
         // The renderer offset text baselines with the scene's fonts; undo it with the same.
         canvas.fonts = FontSet::resolve(scene.font_family.as_deref(), None);
         for p in &scene.elements {

@@ -28,10 +28,10 @@ cat gwas.tsv | kuva manhattan --chr-col chr --pvalue-col pvalue --terminal
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--terminal` | off | Render to the terminal instead of a file |
-| `--term-width N` | auto | Terminal width in character columns |
-| `--term-height N` | auto | Terminal height in character rows |
+| `--term-width N` | `$COLUMNS` or 80 | Terminal width in character columns, 1 to 2000 |
+| `--term-height N` | `$LINES` or 24 | Terminal height in character rows, 1 to 1000 |
 
-Terminal dimensions are auto-detected via `ioctl(TIOCGWINSZ)` and fall back to 100×30 if detection fails. Override with `--term-width` / `--term-height` — useful inside tmux panes, CI logs, or when piping output.
+The size comes from the `COLUMNS` and `LINES` environment variables when they are set and exported, otherwise 80 x 24. Override it with `--term-width` / `--term-height`, which is useful inside tmux panes, CI logs, or when piping output. The grid is at most 2000 columns by 1000 rows (`kuva::backend::terminal::MAX_TERM_COLS` / `MAX_TERM_ROWS`): a larger flag value is an error, and larger `COLUMNS` / `LINES` values are drawn at the limit.
 
 ---
 

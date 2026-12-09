@@ -3120,8 +3120,11 @@ impl Layout {
         self
     }
 
+    /// The terminal height in rows, for layout that targets the terminal
+    /// backend. Capped at [`MAX_TERM_ROWS`](crate::backend::terminal::MAX_TERM_ROWS),
+    /// the most rows that backend draws.
     pub fn with_term_rows(mut self, rows: u32) -> Self {
-        self.term_rows = Some(rows);
+        self.term_rows = Some(rows.min(crate::backend::terminal::MAX_TERM_ROWS as u32));
         self
     }
 
