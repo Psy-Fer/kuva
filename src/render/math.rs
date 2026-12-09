@@ -851,17 +851,8 @@ mod typst_tier {
     fn typst_fill(c: &Color) -> Option<String> {
         match c {
             Color::Rgb(..) => Some(format!(", fill: rgb(\"{}\")", c.to_svg_string())),
-            Color::Css(s) if is_hex_color(s) => Some(format!(", fill: rgb(\"{s}\")")),
+            Color::Css(s) if super::is_hex_color(s) => Some(format!(", fill: rgb(\"{s}\")")),
             _ => None,
-        }
-    }
-
-    fn is_hex_color(s: &str) -> bool {
-        match s.strip_prefix('#') {
-            Some(hex) => {
-                matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
-            }
-            None => false,
         }
     }
 
@@ -998,6 +989,17 @@ mod typst_tier {
                 let src = build_source("$x$", 10.0, Some(&Color::Css((*bad).into())));
                 assert_eq!(src, plain, "colour {bad:?} changed the Typst source");
             }
+        }
+
+        /// With the old whole-word check this label passed the gate, and Typst
+        /// ran `std.eval` (with `1/0` as the argument it reported "cannot divide
+        /// by zero"). Now it is refused before Typst sees it.
+        #[test]
+        fn std_after_a_format_character_is_not_evaluated() {
+            let label = "$\u{600}astd.eval(\"1\")$";
+            assert!(!typst_math_allowed(label));
+            assert!(render_label_svg(label, 12.0, None).is_none());
+            assert!(render_label_pixmap(label, 12.0, None, 1.0).is_none());
         }
 
         #[test]
@@ -1159,7 +1161,7 @@ const MAX_TYPST_MATH_GROUPS: usize = 64;
 /// - `#`, `$` or `\` (code mode, closing the equation early, escapes; the
 ///   translation never produces `\` itself),
 /// - a comment (`//` or `/*`), which could hide the rest from this check,
-/// - the identifier `std`,
+/// - `std`, even inside a longer word,
 /// - a `:` after any `(` (a named argument needs a call's parentheses; the
 ///   check doesn't try to pair brackets, so it can't be fooled by them),
 /// - more than [`MAX_TYPST_MATH_GROUPS`] brackets, fractions, scripts and roots,
@@ -1179,10 +1181,6 @@ pub(crate) fn typst_math_allowed(label: &str) -> bool {
 #[cfg(any(feature = "typst-math", feature = "typst"))]
 fn typst_math_body_allowed(src: &str) -> bool {
     let b = src.as_bytes();
-    let is_letter = |i: Option<usize>| {
-        i.and_then(|i| b.get(i))
-            .is_some_and(u8::is_ascii_alphabetic)
-    };
     let mut seen_paren = false;
     let mut groups = 0usize;
     let mut i = 0;
@@ -1213,19 +1211,32 @@ fn typst_math_body_allowed(src: &str) -> bool {
                 }
             }
             b':' if seen_paren => return false,
-            // `std` as a whole identifier. Typst identifiers never split ASCII
-            // letters, so any other neighbour ends the identifier there too.
-            b's' if b[i..].starts_with(b"std")
-                && !is_letter(i.checked_sub(1))
-                && !is_letter(Some(i + 3)) =>
-            {
-                return false
-            }
+            // `std` anywhere outside a string. Checking only whole words isn't
+            // enough: Typst groups math text by grapheme cluster, so a format
+            // character such as U+0600 joins the letter after it into one
+            // cluster and an identifier can then start at the next letter
+            // (`\u{600}astd` reads as `\u{600}a` then `std`). A longer word
+            // containing `std` is an unknown variable to Typst anyway, so
+            // refusing it changes nothing that would have typeset.
+            b's' if b[i..].starts_with(b"std") => return false,
             _ => {}
         }
         i += 1;
     }
     true
+}
+
+/// Is `s` a plain hex colour (`#` then 3, 4, 6 or 8 hex digits)? Only these are
+/// written into Typst code as `rgb("...")`, so a colour string can't close the
+/// string literal and add code of its own.
+#[cfg(any(feature = "typst-math", feature = "typst"))]
+pub(crate) fn is_hex_color(s: &str) -> bool {
+    match s.strip_prefix('#') {
+        Some(hex) => {
+            matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        }
+        None => false,
+    }
 }
 
 /// Escape Typst markup specials in literal label text so it renders verbatim.
@@ -1494,7 +1505,6 @@ mod tests {
             "$f: X \\to Y$",
             "$x_\"max\"$",
             "$[0, 1)$",
-            "$\\mathrm{stdev}$ and $x_{stdout}$",
             "$\"a: (b // c) #d std\"$",
             "no math at all",
             "price \\$5",
@@ -1554,6 +1564,15 @@ mod tests {
             "$std.eval(\"1\")$",
             "$\\sigma_{std}$",
             "$2std$",
+            // A format character joins the `a` into its cluster, so Typst
+            // reads `std` as an identifier even though a letter precedes it.
+            "$\u{600}astd.eval(\"1\")$",
+            "$\u{6dd}bstd.eval(\"1\")$",
+            // Longer words don't typeset either (unknown variable), so they are
+            // refused with the rest.
+            "$\\mathrm{stdev}$",
+            "$x_{stdout}$",
+            "$xstd$",
             "$mat(gap: 100em, 1)$",
             "$f([ ) size: 1em)$",
             "$f(]] size: 1em)$",

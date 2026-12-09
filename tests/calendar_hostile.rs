@@ -116,3 +116,40 @@ fn cli_rejects_a_reversed_range() {
     assert!(stderr.contains("before start date"), "stderr: {stderr}");
     assert!(out.stdout.is_empty());
 }
+
+/// A skipped period's label and dates are quoted in the warning, which the CLI
+/// and the one-call helpers print on stderr. Control characters in them must
+/// not reach the terminal as-is: they could start a fake line, move the cursor
+/// or set the window title.
+#[test]
+fn control_characters_in_period_text_are_escaped_in_the_warning() {
+    let label = "Q1\u{1b}]0;title\u{7}\r\nkuva: warning: fake";
+    let plot = CalendarPlot::new().with_events(["2024-02-01"]).with_period(
+        label,
+        "2024-13-01\u{1b}[2J",
+        "2024-03-31",
+    );
+    let scene = render(plot);
+    let msgs = skipped(&scene);
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    let m = msgs[0];
+    assert!(!m.chars().any(char::is_control), "{m:?}");
+    assert!(
+        m.contains("Q1\\u{1b}]0;title\\u{7}\\u{d}\\u{a}kuva: warning: fake"),
+        "{m:?}"
+    );
+    assert!(m.contains("2024-13-01\\u{1b}[2J"), "{m:?}");
+    // Display is what the printers use.
+    let shown = scene.warnings[0].to_string();
+    assert!(!shown.chars().any(char::is_control), "{shown:?}");
+}
+
+#[test]
+fn render_warning_new_escapes_control_characters() {
+    use kuva::render::render::RenderWarning;
+    let w = RenderWarning::new("x.y", "a\tb\nc\u{7f}d\u{85}e é");
+    assert_eq!(w.message, "a\\u{9}b\\u{a}c\\u{7f}d\\u{85}e é");
+    // Text without control characters is kept as given.
+    let plain = "period 'Q1' (2024-01-01 to 2024-03-31)";
+    assert_eq!(RenderWarning::new("x.y", plain).message, plain);
+}

@@ -644,12 +644,15 @@ fn typst_color(c: &Color) -> String {
 ///
 /// Typst's `rgb()` constructor accepts hex strings only; bare named colors
 /// are identifiers in Typst's standard library. For unrecognised names we
-/// fall back to `black` rather than emit a parse error.
+/// fall back to `black` rather than emit a parse error. The string can come
+/// from a data file, so only a plain hex colour (`#` then 3, 4, 6 or 8 hex
+/// digits) is written into the `rgb("...")` literal. Anything else starting
+/// with `#` is also drawn black.
 fn typst_color_named(s: &str) -> String {
     if s == "none" || s.is_empty() {
         return "none".to_string();
     }
-    if s.starts_with('#') {
+    if crate::render::math::is_hex_color(s) {
         return format!("rgb(\"{}\")", s);
     }
     // Typst's standard named colors (matches the CSS basic palette).
@@ -663,14 +666,28 @@ fn typst_color_named(s: &str) -> String {
 
 /// Extract the primary font family name from a comma-separated CSS-style
 /// `font-family` value: `"DejaVu Sans, Liberation Sans, Arial"` → `"DejaVu Sans"`.
+/// The result goes inside a Typst string literal, so `\`, `"` and control
+/// characters are escaped there.
 fn primary_font(s: &str) -> String {
-    s.split(',')
+    let name = s
+        .split(',')
         .next()
         .unwrap_or(s)
         .trim()
         .trim_matches('"')
-        .trim_matches('\'')
-        .to_string()
+        .trim_matches('\'');
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Flip a y coordinate from SVG-space (top-left origin, y down) to CETZ-space
@@ -882,14 +899,14 @@ fn emit_path(out: &mut String, data: &crate::render::render::PathData, scene_h: 
         None => style.push_str("fill: none"),
     }
     if data.stroke_width > 0.0 && !matches!(data.stroke, Color::None) {
-        match &data.stroke_dasharray {
+        match data.stroke_dasharray.as_deref().and_then(dash_lengths) {
             Some(dash) => {
                 let _ = write!(
                     style,
                     ", stroke: (thickness: {}pt, paint: {}, dash: ({}))",
                     data.stroke_width,
                     paint(&data.stroke, data.opacity),
-                    dash_lengths(dash)
+                    dash
                 );
             }
             None => {
@@ -1020,18 +1037,32 @@ fn paint(c: &Color, opacity: Option<f64>) -> String {
 
 /// Convert an SVG `stroke-dasharray` value (`"4 3"`, `"2,2"`) to a Typst
 /// dash-pattern tuple body (`"4pt, 3pt"`).
-fn dash_lengths(dasharray: &str) -> String {
-    let parts: Vec<String> = dasharray
-        .split([' ', ','])
-        .filter(|s| !s.is_empty())
-        .map(|s| format!("{s}pt"))
-        .collect();
+///
+/// The value can come from a caller's string (`LineStyle::Custom`, the dash
+/// settings on density, ECDF, survival and ROC plots), so each entry must be a
+/// finite number from 0 up; it is written back from the parsed number. `None`
+/// (draw the line solid) when an entry is anything else, when there are no
+/// entries, or when they are all 0, as SVG viewers do for an unusable
+/// dasharray.
+fn dash_lengths(dasharray: &str) -> Option<String> {
+    let mut lengths = Vec::new();
+    for token in dasharray.split([' ', ',']).filter(|s| !s.is_empty()) {
+        let v: f64 = token.parse().ok()?;
+        if !v.is_finite() || v < 0.0 {
+            return None;
+        }
+        lengths.push(v);
+    }
+    if lengths.iter().all(|&v| v == 0.0) {
+        return None;
+    }
+    let parts: Vec<String> = lengths.iter().map(|v| format!("{v}pt")).collect();
     // A one-element SVG dasharray means equal on/off runs; Typst tuples need
     // two entries to mean the same thing.
     if parts.len() == 1 {
-        format!("{}, {}", parts[0], parts[0])
+        Some(format!("{}, {}", parts[0], parts[0]))
     } else {
-        parts.join(", ")
+        Some(parts.join(", "))
     }
 }
 
@@ -1167,6 +1198,36 @@ mod tests {
         // y=20, h=30; top=flip(20)=80, bottom=flip(50)=50.
         assert!(typst.contains("rect((10, 50), (60, 80)"));
         assert!(typst.contains("fill: rgb(\"#ff0000\")"));
+    }
+
+    #[test]
+    fn only_hex_colours_go_into_rgb_literals() {
+        assert_eq!(typst_color_named("#abc"), "rgb(\"#abc\")");
+        assert_eq!(typst_color_named("#A1B2C3ff"), "rgb(\"#A1B2C3ff\")");
+        assert_eq!(typst_color_named("Red"), "red");
+        for bad in ["#fff\") panic(\"x\") (\"", "#abcde", "#ggg", "#", "#abc\\"] {
+            assert_eq!(typst_color_named(bad), "black", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn primary_font_escapes_for_a_typst_string() {
+        assert_eq!(primary_font("\"DejaVu Sans\", Arial"), "DejaVu Sans");
+        assert_eq!(primary_font("a\"b\\c, d"), "a\\\"b\\\\c");
+        assert_eq!(primary_font("x\ty"), "x\\u{9}y");
+    }
+
+    #[test]
+    fn dash_lengths_accepts_numbers_only() {
+        assert_eq!(dash_lengths("4 3").as_deref(), Some("4pt, 3pt"));
+        assert_eq!(dash_lengths("2,2.5").as_deref(), Some("2pt, 2.5pt"));
+        assert_eq!(dash_lengths(" 5 ").as_deref(), Some("5pt, 5pt"));
+        assert_eq!(dash_lengths("4 0").as_deref(), Some("4pt, 0pt"));
+        for bad in [
+            "", "0", "0 0", "4 x", "4) + (1", "inf", "NaN", "-1 2", "4pt",
+        ] {
+            assert_eq!(dash_lengths(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

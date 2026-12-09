@@ -223,14 +223,8 @@ impl AsRef<[u8]> for SharedFontData {
 /// the registry no longer holds (replaced by a later registration) are removed.
 #[cfg(feature = "custom_fonts")]
 fn load_registered_fonts(db: &mut usvg::fontdb::Database) {
-    use crate::fonts::FontSource;
-    for (source, indices) in crate::fonts::registered_sources() {
-        let source = match source {
-            FontSource::File(path) => usvg::fontdb::Source::File(path),
-            FontSource::Bytes(bytes) => {
-                usvg::fontdb::Source::Binary(Arc::new(SharedFontData(bytes)))
-            }
-        };
+    for (bytes, indices) in crate::fonts::registered_sources() {
+        let source = usvg::fontdb::Source::Binary(Arc::new(SharedFontData(bytes)));
         for id in db.load_font_source(source) {
             let keep = db
                 .face(id)

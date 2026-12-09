@@ -613,16 +613,34 @@ pub struct RenderWarning {
     /// wants to react to a particular warning. The message wording may change
     /// between releases; the code does not.
     pub code: &'static str,
-    /// What happened and what to change, written for a person to read.
+    /// What happened and what to change, written for a person to read. It can
+    /// quote text from the plot (a calendar period label, for example), so
+    /// [`RenderWarning::new`] replaces control characters with their `\u{..}`
+    /// escape: printing a message can't move the cursor, change terminal
+    /// state or start a new line. Other text is kept as given.
     pub message: String,
 }
 
 impl RenderWarning {
+    /// A warning with `code` and `message`. Control characters in `message`
+    /// (newlines, carriage returns, ESC and the rest of Unicode category Cc)
+    /// are written as `\u{..}` escapes.
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
+        let message = message.into();
+        let message = if message.chars().any(char::is_control) {
+            let mut out = String::with_capacity(message.len() + 8);
+            for c in message.chars() {
+                if c.is_control() {
+                    out.extend(c.escape_unicode());
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        } else {
+            message
+        };
+        Self { code, message }
     }
 }
 

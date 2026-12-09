@@ -41,45 +41,114 @@ pub struct FontInfo {
 /// A registered font file's data. A font registered from a path is read in full
 /// only when one of its faces is first measured, drawn or embedded.
 pub(crate) struct FontFile {
-    path: Option<PathBuf>,
+    disk: Option<OnDisk>,
     bytes: OnceLock<Option<Arc<[u8]>>>,
+}
+
+/// What registration saw of a font file, checked again when it is read in full.
+struct OnDisk {
+    path: PathBuf,
+    stamp: FileStamp,
+    /// The faces registered from the file, in file order.
+    infos: Vec<FontInfo>,
+}
+
+/// Identifies one version of a file: its length and modification time, and on
+/// Unix its device and inode. Taken from the open file handle, so a symlink
+/// pointed elsewhere, or a file renamed over the original, gives a different
+/// stamp. On other platforms only the length and time are compared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl FileStamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        FileStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            dev: meta.dev(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+        }
+    }
 }
 
 impl FontFile {
     fn in_memory(bytes: Arc<[u8]>) -> Self {
         FontFile {
-            path: None,
+            disk: None,
             bytes: OnceLock::from(Some(bytes)),
         }
     }
 
-    fn on_disk(path: PathBuf) -> Self {
+    fn on_disk(path: PathBuf, stamp: FileStamp, infos: Vec<FontInfo>) -> Self {
         FontFile {
-            path: Some(path),
+            disk: Some(OnDisk { path, stamp, infos }),
             bytes: OnceLock::new(),
         }
     }
 
     /// The file's bytes, read on first use. `None` when the file can no longer be
-    /// read (moved or deleted since it was registered); its faces then draw as
-    /// the bundled DejaVu Sans.
+    /// read (moved or deleted since it was registered), or is no longer the file
+    /// that was registered; its faces then draw as the bundled DejaVu Sans.
     fn bytes(&self) -> Option<&Arc<[u8]>> {
         self.bytes
             .get_or_init(|| {
-                let path = self.path.as_ref()?;
-                match std::fs::read(path) {
+                let disk = self.disk.as_ref()?;
+                match disk.read() {
                     Ok(bytes) => Some(bytes.into()),
-                    Err(e) => {
+                    Err(reason) => {
                         eprintln!(
-                            "kuva: warning: registered font {} could not be read ({e}); \
+                            "kuva: warning: registered font {:?} {reason}; \
                              its text is drawn in DejaVu Sans",
-                            path.display()
+                            disk.path
                         );
                         None
                     }
                 }
             })
             .as_ref()
+    }
+}
+
+impl OnDisk {
+    /// Read the whole file, but only if it is still the file that was
+    /// registered: the same [`FileStamp`] on the opened handle, exactly that
+    /// many bytes, and the same faces when parsed in full. Otherwise the path
+    /// could now name any file the process can read (and SVG embedding would
+    /// copy it into the output), or a file far larger than the one checked.
+    fn read(&self) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        let changed = || "changed after it was registered".to_string();
+        let file =
+            std::fs::File::open(&self.path).map_err(|e| format!("could not be read ({e})"))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("could not be read ({e})"))?;
+        if FileStamp::of(&meta) != self.stamp {
+            return Err(changed());
+        }
+        // The length was checked against MAX_FONT_FILE_BYTES at registration.
+        let mut bytes = Vec::with_capacity(self.stamp.len as usize);
+        file.take(self.stamp.len)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("could not be read ({e})"))?;
+        if bytes.len() as u64 != self.stamp.len {
+            return Err(changed());
+        }
+        match parse_faces(&bytes, "") {
+            Ok(infos) if infos == self.infos => Ok(bytes),
+            _ => Err(changed()),
+        }
     }
 }
 
@@ -108,7 +177,7 @@ impl fmt::Debug for Face {
         f.debug_struct("Face")
             .field("info", &self.info)
             .field("index", &self.index)
-            .field("path", &self.file.path)
+            .field("path", &self.file.disk.as_ref().map(|d| &d.path))
             .finish_non_exhaustive()
     }
 }
@@ -308,23 +377,55 @@ fn registry() -> &'static RwLock<Vec<Arc<Face>>> {
 ///
 /// A collection may hold at most [`MAX_COLLECTION_FACES`] faces, each listed
 /// once; otherwise nothing is registered and the error says why. A family
-/// name record longer than [`MAX_FAMILY_NAME_CHARS`] is not used.
+/// name record longer than [`MAX_FAMILY_NAME_CHARS`] is not used, and a file
+/// larger than [`MAX_FONT_FILE_BYTES`] is refused.
+///
+/// Usually only the tables registration needs are read here, and the rest of
+/// the file the first time one of its faces is used. If by then the file has
+/// changed (a different length, modification time or, on Unix, inode, or
+/// different faces when parsed in full), it is not used: a warning is printed
+/// and its faces draw as the bundled DejaVu Sans.
 pub fn register_font_file(path: impl AsRef<Path>) -> Result<Vec<FontInfo>, FontError> {
     let path = path.as_ref();
+    let io_err = |source| FontError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let file = std::fs::File::open(path).map_err(io_err)?;
+    let meta = file.metadata().map_err(io_err)?;
+    if meta.len() > MAX_FONT_FILE_BYTES {
+        return Err(FontError::Parse {
+            origin: path.display().to_string(),
+            reason: format!(
+                "the file is {} bytes, more than the {MAX_FONT_FILE_BYTES} kuva reads",
+                meta.len()
+            ),
+        });
+    }
+    let stamp = FileStamp::of(&meta);
     // Read only the tables registration needs; the rest of the file is read the
     // first time a face is used.
-    if let Some(infos) = read_face_infos(path) {
+    if let Some(infos) = read_face_infos(file, path) {
         return Ok(insert(
-            Arc::new(FontFile::on_disk(path.to_path_buf())),
+            Arc::new(FontFile::on_disk(path.to_path_buf(), stamp, infos.clone())),
             infos,
         ));
     }
     // Anything unusual: read and parse the whole file, which also gives the
-    // proper error.
-    let bytes = std::fs::read(path).map_err(|source| FontError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    // proper error. Read from the path again, but no more than the limit.
+    let mut bytes = Vec::new();
+    {
+        use std::io::Read;
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MAX_FONT_FILE_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(io_err)?;
+    }
+    if bytes.len() as u64 > MAX_FONT_FILE_BYTES {
+        return Err(FontError::Parse {
+            origin: path.display().to_string(),
+            reason: format!("the file is more than the {MAX_FONT_FILE_BYTES} bytes kuva reads"),
+        });
+    }
     register(bytes.into(), &path.display().to_string())
 }
 
@@ -373,22 +474,17 @@ pub fn registered_fonts() -> Vec<FontInfo> {
     read_registry().iter().map(|f| f.info.clone()).collect()
 }
 
-/// Where a registered font file's data comes from, for backends that load
-/// fonts into their own database (PDF).
-#[cfg_attr(not(feature = "pdf"), allow(dead_code))]
-pub(crate) enum FontSource {
-    /// Registered from a path: the backend reads (or maps) the file itself, so
-    /// kuva doesn't have to read every registered file to make a PDF.
-    File(PathBuf),
-    /// Registered from bytes in memory.
-    Bytes(Arc<[u8]>),
-}
-
-/// Every registered font file, once each, with the face indices still
+/// Every registered font file's data, once each, with the face indices still
 /// registered from it (a face replaced by a later registration is left out).
 /// For backends that load fonts into their own database (PDF).
+///
+/// A file registered from a path is read here through [`FontFile::bytes`], with
+/// the same checks as any first use, so the backend never opens the path
+/// itself. A file that fails them is left out. This reads every registered
+/// file the first time a PDF is made, where letting fontdb open the paths read
+/// only the faces it used.
 #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
-pub(crate) fn registered_sources() -> Vec<(FontSource, Vec<u32>)> {
+pub(crate) fn registered_sources() -> Vec<(Arc<[u8]>, Vec<u32>)> {
     let mut files: Vec<(Arc<FontFile>, Vec<u32>)> = Vec::new();
     for face in read_registry().iter() {
         match files
@@ -401,13 +497,7 @@ pub(crate) fn registered_sources() -> Vec<(FontSource, Vec<u32>)> {
     }
     files
         .into_iter()
-        .filter_map(|(file, indices)| {
-            let source = match &file.path {
-                Some(path) => FontSource::File(path.clone()),
-                None => FontSource::Bytes(Arc::clone(file.bytes()?)),
-            };
-            Some((source, indices))
-        })
+        .filter_map(|(file, indices)| Some((Arc::clone(file.bytes()?), indices)))
         .collect()
 }
 
@@ -634,6 +724,10 @@ const MAX_HEADER_TABLE_BYTES: u64 = 16 << 20;
 /// faces; past it, the whole-file path takes over.
 const MAX_HEADER_FILE_BYTES: u64 = 64 << 20;
 
+/// Largest font file [`register_font_file`] reads, 512 MiB. The largest
+/// common fonts, CJK collections, are a few hundred MiB at most.
+pub const MAX_FONT_FILE_BYTES: u64 = 512 << 20;
+
 /// Most faces a font collection (TTC/OTC) may hold. Large collections have
 /// tens to a few hundred.
 pub const MAX_COLLECTION_FACES: u32 = 1024;
@@ -666,9 +760,8 @@ fn check_collection(offsets: &[u32]) -> Result<(), String> {
 /// `fvar`) without reading glyph data. `None` when anything is unusual (a short
 /// or malformed directory, an oversized table, no family name); the caller then
 /// reads and parses the whole file, which also gives the proper error.
-fn read_face_infos(path: &Path) -> Option<Vec<FontInfo>> {
+fn read_face_infos(mut file: std::fs::File, path: &Path) -> Option<Vec<FontInfo>> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let mut budget = MAX_HEADER_FILE_BYTES;
     let mut read_at = |offset: u64, n: u64| -> Option<Vec<u8>> {
@@ -827,15 +920,188 @@ mod tests {
         let path = std::env::temp_dir().join(format!("kuva-budget-{}.ttc", std::process::id()));
         // 8 faces x 9 MiB of name table: over the 64 MiB budget.
         std::fs::write(&path, collection_sharing_tables(&face, 8)).unwrap();
-        assert!(read_face_infos(&path).is_none());
+        assert!(read_face_infos(std::fs::File::open(&path).unwrap(), &path).is_none());
         let infos = register_font_file(&path).unwrap();
         assert_eq!(infos.len(), 8);
         assert!(infos.iter().all(|i| i.family == "Kuva Big Name"));
 
         // 6 faces (54 MiB) stay within it.
         std::fs::write(&path, collection_sharing_tables(&face, 6)).unwrap();
-        assert_eq!(read_face_infos(&path).map(|v| v.len()), Some(6));
+        assert_eq!(
+            read_face_infos(std::fs::File::open(&path).unwrap(), &path).map(|v| v.len()),
+            Some(6)
+        );
         std::fs::remove_file(&path).ok();
+    }
+
+    /// The registered face of `family` (one face per test family).
+    fn face_of(family: &str) -> Arc<Face> {
+        read_registry()
+            .iter()
+            .find(|f| f.info.family == family)
+            .cloned()
+            .expect("registered")
+    }
+
+    fn temp_font_path(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("kuva-swap-{tag}-{}.ttf", std::process::id()))
+    }
+
+    /// Finding 01Jy4zch: registration reads a few tables and keeps the path, and
+    /// the whole file is read on first use. A file swapped in between must not
+    /// be used, or SVG embedding would copy whatever it now is into the output.
+    #[test]
+    fn an_unchanged_file_is_read_on_first_use() {
+        use crate::render::text_metrics::test_font::font_with_name_padding;
+        let font = font_with_name_padding("Kuva Swap Same", 0);
+        let path = temp_font_path("same");
+        std::fs::write(&path, &font).unwrap();
+        register_font_file(&path).unwrap();
+        let face = face_of("Kuva Swap Same");
+        assert_eq!(face.bytes().map(|b| b.to_vec()), Some(font));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_file_renamed_over_the_registered_one_is_not_read() {
+        use crate::render::text_metrics::test_font::font_with_name_padding;
+        let path = temp_font_path("renamed");
+        let other = temp_font_path("renamed-new");
+        std::fs::write(&path, font_with_name_padding("Kuva Swap Rnmd", 0)).unwrap();
+        register_font_file(&path).unwrap();
+        // Same length, a valid font, but a different file.
+        std::fs::write(&other, font_with_name_padding("Kuva Swap Othr", 0)).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        assert!(face_of("Kuva Swap Rnmd").bytes().is_none());
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// The same font with other bytes in its padding parses to the same faces,
+    /// so here only the stamp (a new inode from the rename) catches the swap.
+    #[test]
+    fn a_swapped_file_with_the_same_faces_is_not_read() {
+        use crate::render::text_metrics::test_font::font_with_name_padding;
+        let font = font_with_name_padding("Kuva Swap Padd", 4096);
+        let at = font
+            .windows(4096)
+            .position(|w| w.iter().all(|&b| b == 0))
+            .expect("padding");
+        let mut secret = font.clone();
+        secret[at..at + 4096].fill(b's');
+        assert_eq!(
+            parse_faces(&secret, "").unwrap(),
+            parse_faces(&font, "").unwrap(),
+            "the swap should parse the same, so only the stamp is tested"
+        );
+        let path = temp_font_path("padd");
+        let other = temp_font_path("padd-new");
+        std::fs::write(&path, &font).unwrap();
+        register_font_file(&path).unwrap();
+        std::fs::write(&other, &secret).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        assert!(face_of("Kuva Swap Padd").bytes().is_none());
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_retargeted_symlink_is_not_read() {
+        use crate::render::text_metrics::test_font::font_with_name_padding;
+        let target = temp_font_path("link-target");
+        let secret = temp_font_path("link-secret");
+        let link = temp_font_path("link");
+        let font = font_with_name_padding("Kuva Swap Link", 0);
+        std::fs::write(&target, &font).unwrap();
+        std::fs::write(&secret, vec![b's'; font.len()]).unwrap();
+        std::fs::remove_file(&link).ok();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        register_font_file(&link).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        assert!(face_of("Kuva Swap Link").bytes().is_none());
+        for p in [&target, &secret, &link] {
+            std::fs::remove_file(p).ok();
+        }
+    }
+
+    /// Rewritten in place with the same length and the modification time put
+    /// back, the stamp matches; parsing the file in full still catches it.
+    #[test]
+    fn a_file_rewritten_in_place_with_its_old_stamp_is_not_read() {
+        use crate::render::text_metrics::test_font::font_with_name_padding;
+        // Family names of one length, so every font here has the same size.
+        for (family, replacement) in [
+            (
+                "Kuva Swap Fnt1",
+                font_with_name_padding("Kuva Swap Fnt2", 0),
+            ),
+            (
+                "Kuva Swap Txt1",
+                vec![b's'; font_with_name_padding("Kuva Swap Txt1", 0).len()],
+            ),
+        ] {
+            let path = temp_font_path(family.rsplit(' ').next().unwrap());
+            let font = font_with_name_padding(family, 0);
+            assert_eq!(replacement.len(), font.len());
+            std::fs::write(&path, &font).unwrap();
+            register_font_file(&path).unwrap();
+            let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            {
+                use std::io::Write;
+                (&f).write_all(&replacement).unwrap();
+            }
+            f.set_modified(mtime).unwrap();
+            drop(f);
+            assert_eq!(
+                FileStamp::of(&std::fs::metadata(&path).unwrap()),
+                face_of(family).file.disk.as_ref().unwrap().stamp,
+                "the stamp should match, so only the parse check is tested"
+            );
+            assert!(face_of(family).bytes().is_none(), "{family}");
+            std::fs::remove_file(&path).ok();
+        }
+    }
+
+    #[test]
+    fn a_file_over_the_size_limit_is_refused() {
+        let path = temp_font_path("huge");
+        // Sparse: no disk space is used, and nothing is read past the length.
+        let f = std::fs::File::create(&path).unwrap();
+        f.set_len(MAX_FONT_FILE_BYTES + 1).unwrap();
+        drop(f);
+        match register_font_file(&path) {
+            Err(FontError::Parse { reason, .. }) => {
+                // The size check before any reading, not the cap on the fallback
+                // read (which only matters if the file grows between the two).
+                assert!(
+                    reason.contains("is 536870913 bytes, more than the 536870912"),
+                    "{reason}"
+                )
+            }
+            other => panic!("{other:?}"),
+        }
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// The header-only reading at registration and the full parse at first use
+    /// must agree on an untouched file, or every on-disk font would be refused.
+    #[test]
+    fn header_and_full_parse_agree_on_the_test_fonts() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fonts");
+        let mut n = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if !is_font_file(&path) {
+                continue;
+            }
+            let header =
+                read_face_infos(std::fs::File::open(&path).unwrap(), &path).expect("header read");
+            let full = parse_faces(&std::fs::read(&path).unwrap(), "").unwrap();
+            assert_eq!(header, full, "{}", path.display());
+            n += 1;
+        }
+        assert!(n >= 2, "{n} test fonts");
     }
 
     fn pick(weights: &[u16], desired: u16) -> u16 {

@@ -22,6 +22,8 @@ let svg = SvgBackend::new().render_scene(&scene);
 
 Match on `code` if your program needs to react to a particular warning; the message wording may change between releases, the codes will not. The same warning from several panels of a `Figure` is listed once.
 
+A message can quote text from the plot, such as a calendar period label. Control characters in it (newlines, escape sequences) are written as `\u{..}` escapes, so printing a warning can't start a new line or change the terminal.
+
 The one-call helpers (`render_to_svg`, `render_to_png`, `render_to_raster`, `render_to_pdf`, `render_to_pdf_multi`) return only the output, so they print the warnings on stderr, prefixed with `kuva: warning:`. Use `render_multiple` when you want them as data.
 
 **CLI.** Every subcommand prints the scene's warnings on stderr as `warning: <message>`. They never go to stdout, so an SVG piped from stdout stays clean. The exit status is still 0: the figure was written.

@@ -150,7 +150,8 @@ $E = mc^2$       ✗  (lookup tier + a one-time warning)
 **Labels can't run Typst code.** Labels often come from data files, so the
 `$...$` body is limited to math. A label is shown through the lookup tier
 instead of being typeset (with a one-time warning) when its math contains
-Typst code (`#`), the `std` module, a named argument (any `:` after a `(`,
+Typst code (`#`), `std` (anywhere outside quoted text, even inside a longer
+word), a named argument (any `:` after a `(`,
 such as `mat(gap: 2em, ...)`) or a comment, or when the whole label is longer
 than 1024 bytes. Quoted text such as `"SNR"` is fine. The same rule applies to
 the `.typ` documents `TypstBackend` writes (below), since whoever compiles one
@@ -201,6 +202,12 @@ Primitive coverage is full: `Path` lowers to CETZ `merge-path` calls with arcs
 converted to cubic Beziers, so arrowheads, chord ribbons, sankey flows and venn
 outlines survive; clip regions map to Typst's `box(clip: true)`, so quiver and
 network arrowheads and plot-area clipping round-trip correctly.
+
+Values that go into Typst code are checked first, since they can come from a
+data file. Colours are written only when they are plain hex (`#` and 3, 4, 6
+or 8 hex digits) or one of Typst's named colours; anything else is drawn
+black. The font family is escaped for a Typst string. A dash pattern is used
+only when every entry is a number from 0 up; otherwise the line is drawn solid.
 
 This backend is **library-only**. The CLI's `-o` accepts `.svg`, `.png` and
 `.pdf` only, so a `.typ` is produced by constructing a `TypstBackend` in Rust.

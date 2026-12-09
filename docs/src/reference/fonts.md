@@ -46,6 +46,11 @@ variable, and whether its licence restricts embedding). A directory skips files 
 and lists them in `DirReport::skipped`; it is an error only when nothing in it loads. On the
 CLI a bad file inside a directory is a warning, and a missing `--font-file` is an error.
 
+Registering a file reads only its name and style tables. The rest is read the first time one of
+its faces is used, and only if the file is unchanged: the same length, modification time and (on
+Unix) inode, with the same faces when parsed in full. A file that was replaced in between is not
+used; kuva prints a warning and its faces draw as DejaVu Sans.
+
 Loaded fonts belong to the whole process and are never removed. Loading a file with the same
 family, weight, style and width again replaces the earlier one. `fonts::registered_fonts()`
 lists what is loaded.
@@ -154,6 +159,9 @@ can check `FontInfo::restricted_embedding`.
   may be at most 256 characters (`kuva::fonts::MAX_COLLECTION_FACES`, `MAX_FAMILY_NAME_CHARS`).
   A collection over the limit, or listing one face twice, fails to register with an error; a
   longer name record is ignored.
+- **A font file may be at most 512 MiB** (`kuva::fonts::MAX_FONT_FILE_BYTES`). The largest
+  common fonts, CJK collections, are a few hundred MiB at most. A larger file fails to register
+  with an error.
 - **Font metrics are capped at 4 em.** A character's advance, and the ascent, descent, line gap,
   cap height and x height, are clamped to 4 em when a font is loaded, and PNG output does not draw
   a glyph whose outline is more than 8 em on a side. Real fonts are well inside both; the limits
