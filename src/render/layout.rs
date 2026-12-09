@@ -1299,12 +1299,12 @@ impl Layout {
                 if net.legend_label.is_some() {
                     has_legend = true;
                     // Measure group labels, or node labels if no groups.
-                    let mut seen_groups: Vec<&str> = Vec::new();
+                    let mut seen_groups: std::collections::HashSet<&str> =
+                        std::collections::HashSet::new();
                     for node in &net.nodes {
                         if let Some(ref g) = node.group {
-                            if !seen_groups.contains(&g.as_str()) {
+                            if seen_groups.insert(g.as_str()) {
                                 note_legend_label(&mut max_label_len, &mut label_needs, g, 0);
-                                seen_groups.push(g);
                             }
                         }
                     }
@@ -4300,13 +4300,15 @@ impl ComputedLayout {
                 // entries into at most that many columns (one line each when the
                 // count covers every entry, so the legend is a single row).
                 let want = layout.legend_columns.min(lines.len());
-                let total: usize = lines.iter().sum();
+                let total = lines.iter().fold(0usize, |a, &l| a.saturating_add(l));
                 let tallest = lines.iter().copied().max().unwrap_or(1);
-                let mut budget = total.div_ceil(want).max(tallest);
-                while render_utils::legend_columns(&lines, budget).len() > want {
-                    budget += 1;
-                }
-                legend_line_budget = budget;
+                let lo = total.div_ceil(want).max(tallest);
+                // Binary search: a larger budget never needs more columns, and `total`
+                // lines always fit in one.
+                legend_line_budget = render_utils::smallest_cap(lo, lo.max(total), |b| {
+                    render_utils::legend_column_count(&lines, b) <= want
+                })
+                .unwrap_or(lo);
             }
             let cols = render_utils::legend_columns(&lines, legend_line_budget);
             if cols.len() > 1 {

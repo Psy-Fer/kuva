@@ -70,6 +70,7 @@ pub mod volcano;
 pub mod waffle;
 pub mod waterfall;
 
+pub(crate) mod first_seen;
 pub(crate) mod nan_cmp;
 
 pub mod legend;

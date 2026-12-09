@@ -1,5 +1,6 @@
 use crate::plot::colormap::ColorMap;
-use std::collections::BTreeMap;
+use crate::plot::first_seen::FirstSeen;
+use std::collections::{BTreeMap, HashMap};
 
 /// Dice face positions (1-indexed in a 3×3 grid) for 1–6 dots.
 ///
@@ -98,15 +99,13 @@ impl DicePlot {
         Sx: Into<String>,
         Sy: Into<String>,
     {
+        let mut seen_x = FirstSeen::new(&self.x_categories);
+        let mut seen_y = FirstSeen::new(&self.y_categories);
         for (x_cat, y_cat, present, fill, size) in iter {
             let x_cat: String = x_cat.into();
             let y_cat: String = y_cat.into();
-            if !self.x_categories.contains(&x_cat) {
-                self.x_categories.push(x_cat.clone());
-            }
-            if !self.y_categories.contains(&y_cat) {
-                self.y_categories.push(y_cat.clone());
-            }
+            seen_x.add(&mut self.x_categories, &x_cat);
+            seen_y.add(&mut self.y_categories, &y_cat);
             self.points.push(DicePoint {
                 x_cat,
                 y_cat,
@@ -130,19 +129,22 @@ impl DicePlot {
         Sc: Into<String>,
     {
         let mut cell_map: BTreeMap<(String, String), Vec<(usize, String)>> = BTreeMap::new();
+        let mut seen_x = FirstSeen::new(&self.x_categories);
+        let mut seen_y = FirstSeen::new(&self.y_categories);
+        // First index of each dot category label.
+        let mut dot_index: HashMap<&str, usize> = HashMap::new();
+        for (i, l) in self.category_labels.iter().enumerate() {
+            dot_index.entry(l.as_str()).or_insert(i);
+        }
         for (x_cat, y_cat, dot_cat, color) in iter {
             let x_cat: String = x_cat.into();
             let y_cat: String = y_cat.into();
             let dot_cat: String = dot_cat.into();
             let color: String = color.into();
-            let dot_idx = self.category_labels.iter().position(|l| l == &dot_cat);
+            let dot_idx = dot_index.get(dot_cat.as_str()).copied();
             if let Some(dot_idx) = dot_idx {
-                if !self.x_categories.contains(&x_cat) {
-                    self.x_categories.push(x_cat.clone());
-                }
-                if !self.y_categories.contains(&y_cat) {
-                    self.y_categories.push(y_cat.clone());
-                }
+                seen_x.add(&mut self.x_categories, &x_cat);
+                seen_y.add(&mut self.y_categories, &y_cat);
                 cell_map
                     .entry((x_cat, y_cat))
                     .or_default()
@@ -178,15 +180,13 @@ impl DicePlot {
     {
         type DotEntry = (usize, Option<f64>, Option<f64>);
         let mut cell_map: BTreeMap<(String, String), Vec<DotEntry>> = BTreeMap::new();
+        let mut seen_x = FirstSeen::new(&self.x_categories);
+        let mut seen_y = FirstSeen::new(&self.y_categories);
         for (x_cat, y_cat, dot_idx, fill, size) in iter {
             let x_cat: String = x_cat.into();
             let y_cat: String = y_cat.into();
-            if !self.x_categories.contains(&x_cat) {
-                self.x_categories.push(x_cat.clone());
-            }
-            if !self.y_categories.contains(&y_cat) {
-                self.y_categories.push(y_cat.clone());
-            }
+            seen_x.add(&mut self.x_categories, &x_cat);
+            seen_y.add(&mut self.y_categories, &y_cat);
             if dot_idx < self.ndots {
                 cell_map
                     .entry((x_cat, y_cat))

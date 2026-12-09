@@ -143,7 +143,7 @@ kuva line data.tsv --x 0 --y 3..                 # column 3 to the last
 kuva box  data.tsv --y "a*"                       # a single glob is a valid multi-column selection
 ```
 
-A single glob or range on its own still routes into the plot's multi-column (grouped/overlaid) path. Globs need a header row; a glob that matches nothing is an error. Ranges are index-based. (For `--value-cols`/`--axes`, which take space-separated values rather than commas, pass each selector as its own value: `--value-cols a1 b*`.)
+A single glob or range on its own still routes into the plot's multi-column (grouped/overlaid) path. Globs need a header row; a glob that matches nothing is an error. Ranges are index-based. Each glob is matched against the header names, and all the globs of one argument together may make at most 33,554,432 (2^25) such comparisons; a longer list of globs over a very wide header is an error. Repeating a selector selects nothing new, and once every column is selected a glob stops at its first match, so only many different globs that each scan the whole header reach the limit. (For `--value-cols`/`--axes`, which take space-separated values rather than commas, pass each selector as its own value: `--value-cols a1 b*`.)
 
 ### Missing values *(scatter, line, histogram, bar, parallel)*
 

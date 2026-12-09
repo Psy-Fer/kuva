@@ -1808,37 +1808,75 @@ pub fn linkage_to_nodes(
 /// reservation (`ComputedLayout::from_layout`) and the legend renderer so the two
 /// always agree on the column count.
 pub(crate) fn legend_columns(lines: &[usize], budget: usize) -> Vec<std::ops::Range<usize>> {
-    fn greedy(lines: &[usize], cap: usize) -> Vec<std::ops::Range<usize>> {
-        let mut cols = Vec::new();
-        let (mut start, mut used) = (0, 0);
-        for (i, &l) in lines.iter().enumerate() {
-            if used > 0 && used + l > cap {
-                cols.push(start..i);
-                start = i;
-                used = 0;
-            }
-            used += l;
-        }
-        cols.push(start..lines.len());
-        cols
-    }
     let budget = budget.max(1);
-    let base = greedy(lines, budget);
+    let base = legend_greedy(lines, budget);
     if base.len() <= 1 {
         return base;
     }
     let k = base.len();
-    let total: usize = lines.iter().sum();
+    let total = lines.iter().fold(0usize, |a, &l| a.saturating_add(l));
     let tallest = lines.iter().copied().max().unwrap_or(1);
-    let mut cap = total.div_ceil(k).max(tallest);
-    while cap < budget {
-        let cols = greedy(lines, cap);
-        if cols.len() <= k {
-            return cols;
-        }
-        cap += 1;
+    let cap = total.div_ceil(k).max(tallest);
+    // The smallest cap below the budget that needs no more than `k` columns. Raising the
+    // cap never adds a column, so this is a binary search; stepping the cap up one line at
+    // a time took as many steps as the tallest column has lines.
+    match smallest_cap(cap, budget.saturating_sub(1), |c| {
+        legend_column_count(lines, c) <= k
+    }) {
+        Some(c) => legend_greedy(lines, c),
+        None => base,
     }
-    base
+}
+
+/// Columns of at most `cap` lines, filled greedily in order.
+fn legend_greedy(lines: &[usize], cap: usize) -> Vec<std::ops::Range<usize>> {
+    let mut cols = Vec::new();
+    let (mut start, mut used) = (0usize, 0usize);
+    for (i, &l) in lines.iter().enumerate() {
+        if used > 0 && used.saturating_add(l) > cap {
+            cols.push(start..i);
+            start = i;
+            used = 0;
+        }
+        used = used.saturating_add(l);
+    }
+    cols.push(start..lines.len());
+    cols
+}
+
+/// Number of columns [`legend_columns`] gives for `lines` and `budget`. Balancing never
+/// changes the column count, so this is the count of the greedy fill. It never grows as
+/// `budget` grows.
+pub(crate) fn legend_column_count(lines: &[usize], budget: usize) -> usize {
+    let cap = budget.max(1);
+    let mut cols = 1;
+    let mut used = 0usize;
+    for &l in lines {
+        if used > 0 && used.saturating_add(l) > cap {
+            cols += 1;
+            used = 0;
+        }
+        used = used.saturating_add(l);
+    }
+    cols
+}
+
+/// Smallest `c` in `lo..=hi` for which `ok(c)` holds, where `ok` is false up to some point
+/// and true from there on. `None` when it holds for none of them.
+pub(crate) fn smallest_cap(lo: usize, hi: usize, ok: impl Fn(usize) -> bool) -> Option<usize> {
+    if lo > hi || !ok(hi) {
+        return None;
+    }
+    let (mut lo, mut hi) = (lo, hi);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if ok(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Some(lo)
 }
 
 // ── Text utilities ───────────────────────────────────────────────────────────
@@ -2071,6 +2109,77 @@ pub(crate) fn spread_labels(
 mod tests {
 
     use super::{beeswarm_layout, beeswarm_reference};
+    use super::{legend_column_count, legend_columns, legend_greedy, smallest_cap};
+
+    /// `legend_columns` as it was, stepping the cap up one line at a time.
+    fn legend_columns_reference(lines: &[usize], budget: usize) -> Vec<std::ops::Range<usize>> {
+        let budget = budget.max(1);
+        let base = legend_greedy(lines, budget);
+        if base.len() <= 1 {
+            return base;
+        }
+        let k = base.len();
+        let total: usize = lines.iter().sum();
+        let tallest = lines.iter().copied().max().unwrap_or(1);
+        let mut cap = total.div_ceil(k).max(tallest);
+        while cap < budget {
+            let cols = legend_greedy(lines, cap);
+            if cols.len() <= k {
+                return cols;
+            }
+            cap += 1;
+        }
+        base
+    }
+
+    #[test]
+    fn legend_columns_match_the_stepped_search() {
+        let mut state: u64 = 12345;
+        let mut rnd = |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) % n) as usize
+        };
+        for _ in 0..5000 {
+            let n = 1 + rnd(12);
+            let lines: Vec<usize> = (0..n).map(|_| 1 + rnd(6)).collect();
+            let budget = rnd(25);
+            assert_eq!(
+                legend_columns(&lines, budget),
+                legend_columns_reference(&lines, budget),
+                "{lines:?} {budget}"
+            );
+            // The budget an explicit column count picks: the stepped search.
+            let want = 1 + rnd(n as u64);
+            let total: usize = lines.iter().sum();
+            let lo = total.div_ceil(want).max(*lines.iter().max().unwrap());
+            let mut stepped = lo;
+            while legend_columns_reference(&lines, stepped).len() > want {
+                stepped += 1;
+            }
+            let found = smallest_cap(lo, lo.max(total), |b| {
+                legend_column_count(&lines, b) <= want
+            });
+            assert_eq!(found, Some(stepped), "{lines:?} want {want}");
+        }
+    }
+
+    #[test]
+    fn legend_columns_with_very_tall_entries_finish_quickly() {
+        // Two columns of [200M, 400M] and [200M] lines: balancing starts the search at
+        // 400M (half the total) and the answer is 600M, so stepping one line at a time
+        // would take 2 x 10^8 steps.
+        let lines = vec![200_000_000, 400_000_000, 200_000_000];
+        let start = std::time::Instant::now();
+        let cols = legend_columns(&lines, 700_000_000);
+        assert_eq!(cols, vec![0..2, 2..3]);
+        let b = smallest_cap(400_000_000, 800_000_000, |b| {
+            legend_column_count(&lines, b) <= 2
+        });
+        assert_eq!(b, Some(600_000_000));
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
 
     #[test]
     fn beeswarm_matches_the_all_pairs_layout() {

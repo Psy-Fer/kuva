@@ -25,6 +25,7 @@ struct Capped;
 const ALLOC_CAP: usize = 2 << 30;
 static IN_USE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+static ALLOCS: AtomicUsize = AtomicUsize::new(0);
 
 unsafe impl GlobalAlloc for Capped {
     unsafe fn alloc(&self, layout: AllocLayout) -> *mut u8 {
@@ -37,6 +38,7 @@ unsafe impl GlobalAlloc for Capped {
             IN_USE.fetch_sub(layout.size(), Ordering::Relaxed);
         } else {
             PEAK.fetch_max(IN_USE.load(Ordering::Relaxed), Ordering::Relaxed);
+            ALLOCS.fetch_add(1, Ordering::Relaxed);
         }
         p
     }
@@ -58,6 +60,14 @@ pub fn peak_extra_bytes<T>(f: impl FnOnce() -> T) -> (usize, T) {
     PEAK.store(base, Ordering::Relaxed);
     let out = f();
     (PEAK.load(Ordering::Relaxed).saturating_sub(base), out)
+}
+
+/// Number of allocations `f` made, and its result. Counts every thread's
+/// allocations, so only meaningful in a test binary with a single test.
+pub fn allocation_count<T>(f: impl FnOnce() -> T) -> (usize, T) {
+    let base = ALLOCS.load(Ordering::Relaxed);
+    let out = f();
+    (ALLOCS.load(Ordering::Relaxed) - base, out)
 }
 
 /// Run `f` on a thread with a `stack`-byte stack and fail if it overflows,

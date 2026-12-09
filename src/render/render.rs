@@ -52,7 +52,18 @@ fn tooltip(
     i: usize,
     auto_fn: impl FnOnce() -> String,
 ) -> Option<String> {
-    if let Some(ref labels) = custom_labels {
+    tooltip_from(show, custom_labels.as_deref(), i, auto_fn)
+}
+
+/// [`tooltip`] for labels the caller has as a borrowed slice.
+#[inline]
+fn tooltip_from(
+    show: bool,
+    custom_labels: Option<&[String]>,
+    i: usize,
+    auto_fn: impl FnOnce() -> String,
+) -> Option<String> {
+    if let Some(labels) = custom_labels {
         labels.get(i).cloned()
     } else if show {
         Some(auto_fn())
@@ -344,7 +355,7 @@ use crate::plot::line::LinePlot;
 use crate::plot::manhattan::ManhattanPlot;
 use crate::plot::mosaic::MosaicPlot;
 use crate::plot::network::{NetworkPlot, NodeShape};
-use crate::plot::parallel::{ParallelPlot, ParallelRow};
+use crate::plot::parallel::ParallelPlot;
 use crate::plot::pareto::ParetoPlot;
 use crate::plot::phylo::{PhyloTree, TreeBranchStyle, TreeOrientation};
 use crate::plot::pie::PieLabelPosition;
@@ -4484,7 +4495,8 @@ fn add_strip_points(
             stroke_width,
         );
     };
-    let tooltip_labels_opt: Option<Vec<String>> = tooltip_labels.map(|s| s.to_vec());
+    // Borrowed: this runs once per group, and copying the whole label list each time made
+    // tooltips quadratic in the number of groups.
     let strip_extra = |v: f64| -> Option<String> {
         if computed.interactive {
             Some(format!(
@@ -4503,9 +4515,9 @@ fn add_strip_points(
                 } else {
                     (computed.map_x(x_center_data), computed.map_y(v))
                 };
-                let tip = tooltip(
+                let tip = tooltip_from(
                     show_tooltips || computed.interactive,
-                    &tooltip_labels_opt,
+                    tooltip_labels,
                     label_offset + j,
                     || format!("{}: {:.2}", group_label, v),
                 );
@@ -4559,9 +4571,9 @@ fn add_strip_points(
                 } else {
                     (computed.map_x(x_center_data + offset), computed.map_y(v))
                 };
-                let tip = tooltip(
+                let tip = tooltip_from(
                     show_tooltips || computed.interactive,
-                    &tooltip_labels_opt,
+                    tooltip_labels,
                     label_offset + j,
                     || format!("{}: {:.2}", group_label, v),
                 );
@@ -4610,9 +4622,9 @@ fn add_strip_points(
                 for (j, &v) in values.iter().enumerate() {
                     let cx = computed.map_x(v);
                     let cy = cy_center + y_offsets[j].clamp(-max_offset, max_offset);
-                    let tip = tooltip(
+                    let tip = tooltip_from(
                         show_tooltips || computed.interactive,
-                        &tooltip_labels_opt,
+                        tooltip_labels,
                         label_offset + j,
                         || format!("{}: {:.2}", group_label, v),
                     );
@@ -4658,9 +4670,9 @@ fn add_strip_points(
                 let cx_center = computed.map_x(x_center_data);
                 for (j, &v) in values.iter().enumerate() {
                     let cx = cx_center + x_offsets[j].clamp(-max_offset, max_offset);
-                    let tip = tooltip(
+                    let tip = tooltip_from(
                         show_tooltips || computed.interactive,
-                        &tooltip_labels_opt,
+                        tooltip_labels,
                         label_offset + j,
                         || format!("{}: {:.2}", group_label, v),
                     );
@@ -6882,7 +6894,8 @@ fn add_parallel(pp: &ParallelPlot, scene: &mut Scene, computed: &ComputedLayout)
     // ── Group color mapping ────────────────────────────────────────────────────
     let groups = pp.groups();
     let has_groups = !groups.is_empty();
-    let group_idx = |g: &str| -> usize { groups.iter().position(|x| x == g).unwrap_or(0) };
+    let group_index = crate::plot::first_seen::first_index(&groups);
+    let group_idx = |g: &str| -> usize { group_index.get(g).copied().unwrap_or(0) };
 
     // ── Build path string (straight or bezier) ─────────────────────────────────
     let build_path = |pts: &[(f64, f64)]| -> String {
@@ -6916,19 +6929,15 @@ fn add_parallel(pp: &ParallelPlot, scene: &mut Scene, computed: &ComputedLayout)
         if row.values.len() < n_axes {
             continue;
         }
-        let row_group_idx = if has_groups {
-            row.group.as_deref().map(group_idx).unwrap_or(0)
+        let row_group = if has_groups {
+            row.group.as_deref().map(group_idx)
         } else {
-            0
+            None
         };
-        let color_str = if has_groups {
-            if let Some(ref g) = row.group {
-                pp.color_for_group_idx(group_idx(g))
-            } else {
-                pp.color.clone()
-            }
-        } else {
-            pp.color.clone()
+        let row_group_idx = row_group.unwrap_or(0);
+        let color_str = match row_group {
+            Some(gi) => pp.color_for_group_idx(gi),
+            None => pp.color.clone(),
         };
         let (stroke, stroke_dasharray) = if computed.bw_mode {
             (
@@ -6959,22 +6968,32 @@ fn add_parallel(pp: &ParallelPlot, scene: &mut Scene, computed: &ComputedLayout)
 
     // ── Group mean lines ────────────────────────────────────────────────────────
     if pp.show_mean && has_groups {
-        for (gi, g) in groups.iter().enumerate() {
-            let group_rows: Vec<&ParallelRow> = pp
-                .rows
-                .iter()
-                .filter(|r| r.group.as_deref() == Some(g.as_str()) && r.values.len() >= n_axes)
-                .collect();
-            if group_rows.is_empty() {
+        // Sum each group's rows in one pass, in row order, so the sums are the same as
+        // adding up each group's rows separately.
+        let mut sums: Vec<Vec<f64>> = vec![Vec::new(); groups.len()];
+        let mut counts: Vec<usize> = vec![0; groups.len()];
+        for r in &pp.rows {
+            if r.values.len() < n_axes {
+                continue;
+            }
+            let Some(gi) = r.group.as_deref().and_then(|g| group_index.get(g).copied()) else {
+                continue;
+            };
+            if sums[gi].is_empty() {
+                // `Iterator::sum` for f64 starts from -0.0, so this does too.
+                sums[gi] = vec![-0.0; n_axes];
+            }
+            for (s, &v) in sums[gi].iter_mut().zip(&r.values) {
+                *s += v;
+            }
+            counts[gi] += 1;
+        }
+        for (gi, (sum, &count)) in sums.iter().zip(&counts).enumerate() {
+            if count == 0 {
                 continue;
             }
 
-            let means: Vec<f64> = (0..n_axes)
-                .map(|ai| {
-                    let sum: f64 = group_rows.iter().map(|r| r.values[ai]).sum();
-                    sum / group_rows.len() as f64
-                })
-                .collect();
+            let means: Vec<f64> = sum.iter().map(|s| s / count as f64).collect();
 
             let pts: Vec<(f64, f64)> = means
                 .iter()
@@ -12333,9 +12352,11 @@ fn add_dot_plot(dp: &DotPlot, scene: &mut Scene, computed: &ComputedLayout) {
     } else {
         dp.color_map.clone()
     };
+    let x_index = crate::plot::first_seen::first_index(&dp.x_categories);
+    let y_index = crate::plot::first_seen::first_index(&dp.y_categories);
     for (dpi, pt) in dp.points.iter().enumerate() {
-        let xi = dp.x_categories.iter().position(|c| c == &pt.x_cat);
-        let yi = dp.y_categories.iter().position(|c| c == &pt.y_cat);
+        let xi = x_index.get(pt.x_cat.as_str()).copied();
+        let yi = y_index.get(pt.y_cat.as_str()).copied();
 
         let (xi, yi) = match (xi, yi) {
             (Some(xi), Some(yi)) => (xi, yi),
@@ -12541,9 +12562,11 @@ fn add_diceplot(dp: &DicePlot, scene: &mut Scene, computed: &ComputedLayout) {
     }
 
     // ── Tiles and pips ───────────────────────────────────────────────────────────
+    let x_index = crate::plot::first_seen::first_index(&dp.x_categories);
+    let y_index = crate::plot::first_seen::first_index(&dp.y_categories);
     for pt in &dp.points {
-        let xi = dp.x_categories.iter().position(|c| c == &pt.x_cat);
-        let yi = dp.y_categories.iter().position(|c| c == &pt.y_cat);
+        let xi = x_index.get(pt.x_cat.as_str()).copied();
+        let yi = y_index.get(pt.y_cat.as_str()).copied();
         let (xi, yi) = match (xi, yi) {
             (Some(xi), Some(yi)) => (xi, yi),
             _ => continue,
@@ -13672,19 +13695,21 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                     let fallback = Palette::category10();
                     // One entry per unique group, seeded with palette then
                     // overwritten by any explicit node color in that group.
-                    let mut seen: Vec<String> = Vec::new();
+                    // `seen` maps each group to its entry's index in `entries`.
+                    let mut seen: std::collections::HashMap<&str, usize> =
+                        std::collections::HashMap::new();
                     let mut gi = 0usize;
                     for node in &net.nodes {
                         if let Some(ref g) = node.group {
-                            if !seen.contains(g) {
+                            if !seen.contains_key(g.as_str()) {
                                 let color = fallback[gi % fallback.len()].to_string();
+                                seen.insert(g, entries.len());
                                 entries.push(LegendEntry {
                                     label: g.clone(),
                                     color,
                                     shape: LegendShape::Circle,
                                     dasharray: None,
                                 });
-                                seen.push(g.clone());
                                 gi += 1;
                             }
                         }
@@ -13692,8 +13717,8 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                     // Overwrite palette swatches with explicit per-node colors.
                     for node in &net.nodes {
                         if let (Some(ref g), Some(ref c)) = (&node.group, &node.color) {
-                            if let Some(entry) = entries.iter_mut().rev().find(|e| &e.label == g) {
-                                entry.color = c.clone();
+                            if let Some(&i) = seen.get(g.as_str()) {
+                                entries[i].color = c.clone();
                             }
                         }
                     }
@@ -20840,20 +20865,22 @@ fn add_network(net: &NetworkPlot, scene: &mut Scene, computed: &ComputedLayout) 
 
     // Build group→colour map, seeding with palette colors then overwriting
     // with any explicit node color set for that group.
+    // `group_pos` gives each group's index in `group_map` (first-seen order).
     let mut group_map: Vec<(String, String)> = Vec::new();
+    let mut group_pos: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     {
-        let mut gi = 0usize;
         for node in &net.nodes {
             if let Some(ref g) = node.group {
-                if !group_map.iter().any(|(gn, _)| gn == g) {
+                if !group_pos.contains_key(g.as_str()) {
+                    let gi = group_map.len();
+                    group_pos.insert(g, gi);
                     group_map.push((g.clone(), fallback[gi % fallback.len()].to_string()));
-                    gi += 1;
                 }
             }
         }
         for node in &net.nodes {
             if let (Some(ref g), Some(ref c)) = (&node.group, &node.color) {
-                if let Some(pos) = group_map.iter().position(|(gn, _)| gn == g) {
+                if let Some(&pos) = group_pos.get(g.as_str()) {
                     group_map[pos].1 = c.clone();
                 }
             }
@@ -20865,7 +20892,7 @@ fn add_network(net: &NetworkPlot, scene: &mut Scene, computed: &ComputedLayout) 
             return c.clone();
         }
         if let Some(ref g) = net.nodes[i].group {
-            if let Some(pos) = group_map.iter().position(|(gn, _)| gn == g) {
+            if let Some(&pos) = group_pos.get(g.as_str()) {
                 return group_map[pos].1.clone();
             }
         }
@@ -20875,7 +20902,7 @@ fn add_network(net: &NetworkPlot, scene: &mut Scene, computed: &ComputedLayout) 
     // nodes fall back to their own index (mirrors get_color's lookup order).
     let bw_idx = |i: usize| -> usize {
         if let Some(ref g) = net.nodes[i].group {
-            if let Some(pos) = group_map.iter().position(|(gn, _)| gn == g) {
+            if let Some(&pos) = group_pos.get(g.as_str()) {
                 return pos;
             }
         }

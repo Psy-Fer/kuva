@@ -452,7 +452,7 @@ pub(crate) fn prepare_logo(plots: &[Plot], layout: &mut Layout) -> Option<Scene>
 /// same column width. The title and subtitle go on the first row, the x-axis
 /// label on the last, and the legend is drawn once, beside the first row.
 fn render_wrapped(sl: &SequenceLogo, layout: &Layout, per_line: usize) -> Scene {
-    use crate::render::figure::clone_layout;
+    use crate::render::figure::clone_layout_without_categories;
     use crate::render::render::{
         collect_legend_entries, render_legend_at_with_fonts, render_multiple,
     };
@@ -493,8 +493,10 @@ fn render_wrapped(sl: &SequenceLogo, layout: &Layout, per_line: usize) -> Scene 
         _ => layout.y_axis_max,
     };
 
+    // Each row replaces the position labels and legend entries, so they aren't copied:
+    // the whole logo's labels in every row made wrapping quadratic in the logo length.
     let row_layout = |r: usize, chunk: &SequenceLogo| -> Layout {
-        let mut l = clone_layout(layout);
+        let mut l = clone_layout_without_categories(layout);
         let first = r == 0;
         let last = r + 1 == n_rows;
         l.x_categories = Some(

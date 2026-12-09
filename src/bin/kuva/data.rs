@@ -11,7 +11,7 @@ use clap::Args;
 /// - `name:X` / `col:X` -> always a column name (`Name`), even if `X` is all-digits
 /// - a bare all-digit token -> `Index` (index-first, with the out-of-range name fallback in
 ///   [`DataTable::resolve`]); a bare non-numeric token -> `Name`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ColSpec {
     /// Bare numeric token: a 0-based index that falls back to a header column *named* by that
     /// number when the index is out of range (issue #109).
@@ -119,6 +119,23 @@ pub(crate) fn check_pivot_cells(
     }
 }
 
+/// Most header entries that the globs of one column-selector list may be matched against
+/// in [`DataTable::expand_columns`]. Each distinct glob scans the header, so a long list of
+/// globs over a very wide header would otherwise take selectors x columns steps.
+pub(crate) const MAX_GLOB_SCAN_CELLS: usize = 1 << 25;
+
+/// First column at or after `i` that no selector has taken yet, or `next.len() - 1` (the
+/// column count) when there is none. Halves the paths it walks, so a series of calls costs
+/// about one step per column overall.
+fn first_unselected(next: &mut [usize], mut i: usize) -> usize {
+    while next[i] != i {
+        let j = next[i];
+        next[i] = next[j];
+        i = j;
+    }
+    i
+}
+
 /// Simple glob match: `*` matches any run of characters. Supports prefix (`a*`), suffix (`*a`),
 /// contains (`*a*`), and interior (`a*b*c`) patterns. No character classes or escaping.
 pub(crate) fn glob_match(pattern: &str, name: &str) -> bool {
@@ -196,10 +213,52 @@ pub enum HeaderMode {
     NoHeader,
 }
 
+/// The column names of a [`DataTable`]. It derefs to the list of names.
+///
+/// [`DataTable::group_by`] gives every group the same `Arc<Header>`, so grouping a table
+/// with a wide header doesn't copy the header once per group. The name index is built the
+/// first time a column is looked up by name and is then shared by every group, so resolving
+/// a name costs one hash lookup per group instead of a scan of the header.
+#[derive(Debug)]
+pub struct Header {
+    names: Vec<String>,
+    by_name: std::sync::OnceLock<std::collections::HashMap<String, usize>>,
+}
+
+impl Header {
+    pub fn new(names: Vec<String>) -> Self {
+        Header {
+            names,
+            by_name: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Index of the first column called `name`.
+    pub fn position(&self, name: &str) -> Option<usize> {
+        self.by_name
+            .get_or_init(|| {
+                let mut map = std::collections::HashMap::with_capacity(self.names.len());
+                for (i, n) in self.names.iter().enumerate() {
+                    map.entry(n.clone()).or_insert(i);
+                }
+                map
+            })
+            .get(name)
+            .copied()
+    }
+}
+
+impl std::ops::Deref for Header {
+    type Target = [String];
+    fn deref(&self) -> &[String] {
+        &self.names
+    }
+}
+
 /// Parsed tabular data.
 #[derive(Debug, Clone)]
 pub struct DataTable {
-    pub header: Option<Vec<String>>,
+    pub header: Option<std::sync::Arc<Header>>,
     /// Data rows (header excluded).
     pub rows: Vec<Vec<String>>,
 }
@@ -344,7 +403,7 @@ impl DataTable {
 
         let (header, rows) = if has_header {
             let h = all_records.remove(0);
-            (Some(h), all_records)
+            (Some(std::sync::Arc::new(Header::new(h))), all_records)
         } else {
             (None, all_records)
         };
@@ -364,7 +423,7 @@ impl DataTable {
                 if let Some(header) = self.header.as_ref() {
                     if *i >= header.len() {
                         let as_name = i.to_string();
-                        if let Some(pos) = header.iter().position(|h| h == &as_name) {
+                        if let Some(pos) = header.position(&as_name) {
                             return Ok(pos);
                         }
                     }
@@ -381,7 +440,7 @@ impl DataTable {
                              use a 0-based integer index instead."
                     )
                 })?;
-                header.iter().position(|h| h == name).ok_or_else(|| {
+                header.position(name).ok_or_else(|| {
                     format!(
                         "Column '{name}' not found. Available columns: {}",
                         header.join(", ")
@@ -406,16 +465,52 @@ impl DataTable {
 
     /// Expand a list of selectors (which may include ranges and globs) into concrete per-column
     /// specs, in order, de-duplicated. Single selectors pass through unchanged.
+    ///
+    /// The work is linear in the number of selectors plus the number of columns, except for
+    /// globs: each distinct glob is matched against the header until every column has been
+    /// selected, and after that only until its first match. The header entries visited by all
+    /// globs together are limited to [`MAX_GLOB_SCAN_CELLS`]; past that this returns an error.
     pub fn expand_columns(&self, cols: &[ColSpec]) -> Result<Vec<ColSpec>, String> {
+        self.expand_columns_within(cols, MAX_GLOB_SCAN_CELLS)
+    }
+
+    /// [`expand_columns`](Self::expand_columns) with `max_glob_cells` in place of
+    /// [`MAX_GLOB_SCAN_CELLS`].
+    fn expand_columns_within(
+        &self,
+        cols: &[ColSpec],
+        max_glob_cells: usize,
+    ) -> Result<Vec<ColSpec>, String> {
+        let ncols = self.n_cols();
         let mut out: Vec<ColSpec> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let mut push = |idx: usize, out: &mut Vec<ColSpec>| {
+        // Columns below `ncols` that are selected, counted once each.
+        let mut selected_in_range = 0usize;
+        // `next[i]` leads to the first unselected column at or after `i` (path halving), so
+        // ranges skip columns already taken. Built when the first range needs it.
+        let mut next: Vec<usize> = Vec::new();
+        let mut glob_cells = 0usize;
+        let mut push = |idx: usize,
+                        out: &mut Vec<ColSpec>,
+                        next: &mut Vec<usize>,
+                        selected_in_range: &mut usize| {
             if seen.insert(idx) {
                 out.push(ColSpec::ForcedIndex(idx));
+                if idx < ncols {
+                    *selected_in_range += 1;
+                    if !next.is_empty() {
+                        next[idx] = idx + 1;
+                    }
+                }
             }
         };
-        let ncols = self.n_cols();
+        let mut distinct = std::collections::HashSet::new();
         for col in cols {
+            // A repeated selector selects nothing new, and an error would have come from its
+            // first use.
+            if !distinct.insert(col) {
+                continue;
+            }
             match col {
                 ColSpec::Range {
                     start,
@@ -441,8 +536,20 @@ impl DataTable {
                             fmt(end)
                         ));
                     }
-                    for i in lo..hi {
-                        push(i, &mut out);
+                    if next.is_empty() {
+                        next = (0..=ncols).collect();
+                        for c in out.iter() {
+                            if let ColSpec::ForcedIndex(i) = c {
+                                if *i < ncols {
+                                    next[*i] = i + 1;
+                                }
+                            }
+                        }
+                    }
+                    let mut i = first_unselected(&mut next, lo);
+                    while i < hi {
+                        push(i, &mut out, &mut next, &mut selected_in_range);
+                        i = first_unselected(&mut next, i + 1);
                     }
                 }
                 ColSpec::Glob(pattern) => {
@@ -451,8 +558,22 @@ impl DataTable {
                     })?;
                     let mut any = false;
                     for (i, name) in header.iter().enumerate() {
+                        // Once every column is selected, a glob can add nothing; it only has
+                        // to match something.
+                        if any && selected_in_range >= ncols {
+                            break;
+                        }
+                        glob_cells += 1;
+                        if glob_cells > max_glob_cells {
+                            return Err(format!(
+                                "the column globs would need more than {max_glob_cells} \
+                                 header comparisons ({} columns); use fewer globs, or a column \
+                                 range",
+                                header.len()
+                            ));
+                        }
                         if glob_match(pattern, name) {
-                            push(i, &mut out);
+                            push(i, &mut out, &mut next, &mut selected_in_range);
                             any = true;
                         }
                     }
@@ -464,7 +585,10 @@ impl DataTable {
                     }
                 }
                 // Single selectors resolve now so the result is a flat, concrete list.
-                other => push(self.resolve(other)?, &mut out),
+                other => {
+                    let idx = self.resolve(other)?;
+                    push(idx, &mut out, &mut next, &mut selected_in_range)
+                }
             }
         }
         Ok(out)
@@ -624,6 +748,7 @@ impl DataTable {
                 (
                     name,
                     DataTable {
+                        // Shared, so a wide header isn't copied into every group.
                         header: self.header.clone(),
                         rows,
                     },
@@ -943,7 +1068,7 @@ where
     let rows = collect_parquet_rows(batch_reader, limits)?;
 
     Ok(DataTable {
-        header: Some(header),
+        header: Some(std::sync::Arc::new(Header::new(header))),
         rows,
     })
 }
@@ -1553,14 +1678,20 @@ mod header_tests {
         // issue #111: leading numeric column hid the header from the old
         // first-cell-only check.
         let t = parse("5,data\n0,1\n1,2\n", HeaderMode::Auto);
-        assert_eq!(t.header, Some(vec!["5".into(), "data".into()]));
+        assert_eq!(
+            t.header.as_deref().map(|h| h.to_vec()),
+            Some(vec!["5".into(), "data".into()])
+        );
         assert_eq!(t.rows.len(), 2);
     }
 
     #[test]
     fn auto_detects_standard_header() {
         let t = parse("x,y\n1,2\n3,4\n", HeaderMode::Auto);
-        assert_eq!(t.header, Some(vec!["x".into(), "y".into()]));
+        assert_eq!(
+            t.header.as_deref().map(|h| h.to_vec()),
+            Some(vec!["x".into(), "y".into()])
+        );
         assert_eq!(t.rows.len(), 2);
     }
 
@@ -1571,14 +1702,17 @@ mod header_tests {
             "country,region\nUSA,North\nCanada,North\n",
             HeaderMode::Auto,
         );
-        assert_eq!(t.header, Some(vec!["country".into(), "region".into()]));
+        assert_eq!(
+            t.header.as_deref().map(|h| h.to_vec()),
+            Some(vec!["country".into(), "region".into()])
+        );
         assert_eq!(t.rows.len(), 2);
     }
 
     #[test]
     fn auto_keeps_numeric_headerless_data() {
         let t = parse("0,1\n1,2\n2,3\n", HeaderMode::Auto);
-        assert_eq!(t.header, None);
+        assert_eq!(t.header.as_deref().map(|h| h.to_vec()), None);
         assert_eq!(t.rows.len(), 3);
     }
 
@@ -1586,21 +1720,24 @@ mod header_tests {
     fn auto_keeps_categorical_headerless_data() {
         // A text column that is text all the way down is not a header signal.
         let t = parse("1,foo\n2,bar\n3,baz\n", HeaderMode::Auto);
-        assert_eq!(t.header, None);
+        assert_eq!(t.header.as_deref().map(|h| h.to_vec()), None);
         assert_eq!(t.rows.len(), 3);
     }
 
     #[test]
     fn force_header_on_all_numeric_row() {
         let t = parse("2024,2025\n1,2\n3,4\n", HeaderMode::Header);
-        assert_eq!(t.header, Some(vec!["2024".into(), "2025".into()]));
+        assert_eq!(
+            t.header.as_deref().map(|h| h.to_vec()),
+            Some(vec!["2024".into(), "2025".into()])
+        );
         assert_eq!(t.rows.len(), 2);
     }
 
     #[test]
     fn force_no_header_on_header_looking_row() {
         let t = parse("x,y\n1,2\n", HeaderMode::NoHeader);
-        assert_eq!(t.header, None);
+        assert_eq!(t.header.as_deref().map(|h| h.to_vec()), None);
         assert_eq!(t.rows.len(), 2);
     }
 
@@ -1609,7 +1746,7 @@ mod header_tests {
         let t = parse("5,data\n", HeaderMode::Auto);
         // No data rows to compare against and the first cell is numeric, so the
         // lone row stays as data.
-        assert_eq!(t.header, None);
+        assert_eq!(t.header.as_deref().map(|h| h.to_vec()), None);
         assert_eq!(t.rows.len(), 1);
     }
 }
@@ -1719,7 +1856,10 @@ mod tests {
     fn parquet_under_limits_loads() {
         let bytes = make_repeated_parquet(100, "ab");
         let table = from_parquet_limited(bytes::Bytes::from(bytes), &[], SMALL).unwrap();
-        assert_eq!(table.header, Some(vec!["n".to_string(), "s".to_string()]));
+        assert_eq!(
+            table.header.as_deref().map(|h| h.to_vec()),
+            Some(vec!["n".to_string(), "s".to_string()])
+        );
         assert_eq!(table.rows.len(), 100);
         assert_eq!(table.rows[99], vec!["99".to_string(), "ab".to_string()]);
     }
@@ -2121,5 +2261,206 @@ pub fn parse_bandwidth(s: &str) -> Result<f64, String> {
         Ok(v) if v.is_finite() && v > 0.0 => Ok(v),
         Ok(_) => Err(format!("must be a finite number above 0, got '{s}'")),
         Err(_) => Err(format!("'{s}' is not a number")),
+    }
+}
+
+#[cfg(test)]
+mod expand_tests {
+    use super::*;
+
+    /// The expansion as it was before selectors were de-duplicated and ranges skipped taken
+    /// columns: every selector walks its whole range or the whole header.
+    fn expand_reference(t: &DataTable, cols: &[ColSpec]) -> Result<Vec<ColSpec>, String> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let ncols = t.n_cols();
+        for col in cols {
+            let idxs: Vec<usize> = match col {
+                ColSpec::Range {
+                    start,
+                    end,
+                    inclusive,
+                } => {
+                    let lo = start.unwrap_or(0);
+                    let hi = match end {
+                        Some(e) if *inclusive => e.saturating_add(1),
+                        Some(e) => *e,
+                        None => ncols,
+                    }
+                    .min(ncols);
+                    if lo >= hi {
+                        return Err("range".into());
+                    }
+                    (lo..hi).collect()
+                }
+                ColSpec::Glob(p) => {
+                    let h = t.header.as_ref().unwrap();
+                    let v: Vec<usize> = (0..h.len()).filter(|&i| glob_match(p, &h[i])).collect();
+                    if v.is_empty() {
+                        return Err("glob".into());
+                    }
+                    v
+                }
+                other => vec![t.resolve(other)?],
+            };
+            for i in idxs {
+                if seen.insert(i) {
+                    out.push(ColSpec::ForcedIndex(i));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn wide_table(ncols: usize) -> DataTable {
+        let names: Vec<String> = (0..ncols)
+            .map(|i| format!("{}{}", ["a", "b", "ab"][i % 3], i % 7))
+            .collect();
+        DataTable {
+            header: Some(std::sync::Arc::new(Header::new(names))),
+            rows: vec![vec!["1".to_string(); ncols]],
+        }
+    }
+
+    #[test]
+    fn expansion_matches_the_full_scan_on_random_selector_lists() {
+        let t = wide_table(23);
+        let globs = ["a*", "*b*", "ab3", "*5", "b*", "*", "zz*"];
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut rnd = |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) % n) as usize
+        };
+        let mut errors = 0;
+        for _ in 0..4000 {
+            let len = 1 + rnd(8);
+            let sel: Vec<ColSpec> = (0..len)
+                .map(|_| match rnd(6) {
+                    0 | 1 => {
+                        let a = rnd(26);
+                        let b = rnd(26);
+                        ColSpec::Range {
+                            start: (rnd(4) != 0).then_some(a),
+                            end: (rnd(4) != 0).then_some(b),
+                            inclusive: rnd(2) == 0,
+                        }
+                    }
+                    2 => ColSpec::Glob(globs[rnd(globs.len() as u64)].to_string()),
+                    3 => ColSpec::ForcedIndex(rnd(30)),
+                    4 => ColSpec::Index(rnd(30)),
+                    _ => ColSpec::Name(format!("b{}", rnd(9))),
+                })
+                .collect();
+            let got = t.expand_columns(&sel);
+            let want = expand_reference(&t, &sel);
+            assert_eq!(got.is_ok(), want.is_ok(), "{sel:?}: {got:?} vs {want:?}");
+            match (got, want) {
+                (Ok(g), Ok(w)) => assert_eq!(g, w, "{sel:?}"),
+                _ => errors += 1,
+            }
+        }
+        // Both outcomes are exercised.
+        assert!(errors > 100 && errors < 3900, "{errors} errors");
+    }
+
+    #[test]
+    fn many_all_column_selectors_over_a_wide_header_expand_quickly() {
+        let n = 200_000;
+        let t = wide_table(n);
+        // 20,000 repeats of one range and one glob, plus distinct globs that all match column
+        // 0, after every column is selected.
+        let mut sel = Vec::new();
+        for _ in 0..20_000 {
+            sel.push(ColSpec::Range {
+                start: None,
+                end: None,
+                inclusive: false,
+            });
+            sel.push(ColSpec::Glob("*".into()));
+        }
+        for k in 0..20_000 {
+            sel.push(ColSpec::Glob(format!("a{}", "*".repeat(k % 50 + 1))));
+            sel.push(ColSpec::Range {
+                start: Some(k),
+                end: None,
+                inclusive: false,
+            });
+        }
+        let start = std::time::Instant::now();
+        let out = t.expand_columns(&sel).unwrap();
+        assert_eq!(out.len(), n);
+        assert!(out
+            .iter()
+            .enumerate()
+            .all(|(i, c)| *c == ColSpec::ForcedIndex(i)));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn globs_past_the_scan_budget_are_refused() {
+        // Each glob matches only the last column, so none can stop early. A small budget
+        // keeps the test fast; the real one is the same code with MAX_GLOB_SCAN_CELLS.
+        let n = 1_000;
+        let mut names: Vec<String> = (0..n).map(|i| format!("c{i}")).collect();
+        names[n - 1] = "last".into();
+        let t = DataTable {
+            header: Some(std::sync::Arc::new(Header::new(names))),
+            rows: vec![],
+        };
+        let budget = 50_000;
+        let per = budget / n;
+        let globs = |k: usize| -> Vec<ColSpec> {
+            (0..k)
+                .map(|i| ColSpec::Glob(format!("{}last", "*".repeat(i + 1))))
+                .collect()
+        };
+        assert_eq!(
+            t.expand_columns_within(&globs(per), budget).unwrap().len(),
+            1
+        );
+        let err = t
+            .expand_columns_within(&globs(per + 1), budget)
+            .unwrap_err();
+        assert!(err.contains("header comparisons"), "{err}");
+    }
+
+    #[test]
+    fn repeated_globs_are_matched_once() {
+        // 100 copies of a glob that matches only the last of 1,000 columns: one scan of
+        // the header, well inside a budget that 100 scans would exceed.
+        let mut names: Vec<String> = (0..1_000).map(|i| format!("c{i}")).collect();
+        names[999] = "last".into();
+        let t = DataTable {
+            header: Some(std::sync::Arc::new(Header::new(names))),
+            rows: vec![],
+        };
+        let sel = vec![ColSpec::Glob("la*".into()); 100];
+        let out = t.expand_columns_within(&sel, 50_000).unwrap();
+        assert_eq!(out, vec![ColSpec::ForcedIndex(999)]);
+    }
+
+    #[test]
+    fn groups_share_the_header_and_resolve_names() {
+        let t = DataTable::parse_str("k,v\na,1\nb,2\na,3\n", None, HeaderMode::Header, Some(','))
+            .unwrap();
+        let groups = t.group_by(&ColSpec::Name("k".into())).unwrap();
+        assert_eq!(groups.len(), 2);
+        let h = t.header.as_ref().unwrap();
+        for (_, g) in &groups {
+            assert!(std::sync::Arc::ptr_eq(h, g.header.as_ref().unwrap()));
+        }
+        assert_eq!(
+            groups[0].1.col_f64(&ColSpec::Name("v".into())).unwrap(),
+            vec![1.0, 3.0]
+        );
+        // The first of two columns with the same name is the one selected.
+        let d = DataTable::parse_str("x,x\n1,2\n", None, HeaderMode::Header, Some(',')).unwrap();
+        assert_eq!(d.resolve(&ColSpec::Name("x".into())).unwrap(), 0);
     }
 }

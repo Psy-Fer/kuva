@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use clap::Args;
 
@@ -8,7 +8,7 @@ use kuva::render::palette::Palette;
 use kuva::render::plots::Plot;
 use kuva::render::render::render_multiple;
 
-use crate::data::{apply_na, ColSpec, DataTable, InputArgs};
+use crate::data::{apply_na, check_pivot_cells, ColSpec, DataTable, InputArgs};
 use crate::layout_args::{
     apply_axis_args, apply_base_args, apply_signif_args, AxisArgs, BaseArgs, NaArgs, SignifArgs,
 };
@@ -118,17 +118,23 @@ pub fn run(args: BarArgs) -> Result<(), String> {
         let series_names: Vec<String> = y_cols.iter().map(|c| table.col_display_name(c)).collect();
 
         // Collect unique labels in first-seen order, accumulating values per (label, series).
+        // The map gives each label's index in one lookup per row; every row adds a value to
+        // every series, so each label has one sum and one count per series.
         let mut label_order: Vec<String> = Vec::new();
-        let mut sums: BTreeMap<(String, usize), f64> = BTreeMap::new();
-        let mut cnts: BTreeMap<(String, usize), usize> = BTreeMap::new();
+        let mut label_index: HashMap<&str, usize> = HashMap::new();
+        let mut sums: Vec<Vec<f64>> = Vec::new();
+        let mut cnts: Vec<usize> = Vec::new();
         for (row_i, label) in raw_labels.iter().enumerate() {
-            if !label_order.contains(label) {
+            let li = *label_index.entry(label.as_str()).or_insert_with(|| {
                 label_order.push(label.clone());
-            }
+                sums.push(vec![0.0; y_data.len()]);
+                cnts.push(0);
+                label_order.len() - 1
+            });
             for (si, col_vals) in y_data.iter().enumerate() {
-                *sums.entry((label.clone(), si)).or_insert(0.0) += col_vals[row_i];
-                *cnts.entry((label.clone(), si)).or_insert(0) += 1;
+                sums[li][si] += col_vals[row_i];
             }
+            cnts[li] += 1;
         }
         let agg_fn = args.agg.as_deref().unwrap_or("mean");
 
@@ -139,24 +145,15 @@ pub fn run(args: BarArgs) -> Result<(), String> {
         if let Some(w) = args.bar_width {
             plot = plot.with_width(w);
         }
-        for label in &label_order {
+        for (li, label) in label_order.iter().enumerate() {
             let bar_values: Vec<(f64, String)> = (0..y_cols.len())
                 .map(|si| {
-                    let key = (label.clone(), si);
+                    let s = sums[li][si];
                     let val = match agg_fn {
-                        "sum" => *sums.get(&key).unwrap_or(&0.0),
-                        "min" | "max" => {
-                            // min/max require the raw values — fall back to mean
-                            let s = sums.get(&key).copied().unwrap_or(0.0);
-                            let c = cnts.get(&key).copied().unwrap_or(1).max(1);
-                            s / c as f64
-                        }
-                        _ => {
-                            // mean (default)
-                            let s = sums.get(&key).copied().unwrap_or(0.0);
-                            let c = cnts.get(&key).copied().unwrap_or(1).max(1);
-                            s / c as f64
-                        }
+                        "sum" => s,
+                        // min/max require the raw values, so they fall back to the mean,
+                        // like the default.
+                        _ => s / cnts[li].max(1) as f64,
                     };
                     (val, colors[si].clone())
                 })
@@ -244,23 +241,43 @@ pub fn run(args: BarArgs) -> Result<(), String> {
         let series: Vec<String> = keep.iter().map(|&i| series[i].clone()).collect();
         let values: Vec<f64> = keep.iter().map(|&i| values_opt[i].unwrap_or(0.0)).collect();
 
-        // Collect unique labels and series in insertion order
+        // Collect unique labels and series in insertion order. The maps give each label and
+        // series its index in one lookup per row, and `pairs` holds the sum and count of each
+        // (label, series) pair that occurs. `label_series` lists each label's series in the
+        // order the pairs first occur.
         let mut label_order: Vec<String> = Vec::new();
         let mut series_order: Vec<String> = Vec::new();
-        // sums and counts for mean aggregation
-        let mut sums: BTreeMap<(String, String), f64> = BTreeMap::new();
-        let mut cnts: BTreeMap<(String, String), usize> = BTreeMap::new();
+        let mut label_index: HashMap<String, usize> = HashMap::new();
+        let mut series_index: HashMap<String, usize> = HashMap::new();
+        let mut pairs: HashMap<(usize, usize), (f64, usize)> = HashMap::new();
+        let mut label_series: Vec<Vec<usize>> = Vec::new();
 
         for ((lbl, ser), val) in labels.into_iter().zip(series).zip(values) {
-            if !label_order.contains(&lbl) {
-                label_order.push(lbl.clone());
-            }
-            if !series_order.contains(&ser) {
-                series_order.push(ser.clone());
-            }
-            *sums.entry((lbl.clone(), ser.clone())).or_insert(0.0) += val;
-            *cnts.entry((lbl, ser)).or_insert(0) += 1;
+            let li = match label_index.get(&lbl) {
+                Some(&i) => i,
+                None => {
+                    label_order.push(lbl.clone());
+                    label_series.push(Vec::new());
+                    label_index.insert(lbl, label_order.len() - 1);
+                    label_order.len() - 1
+                }
+            };
+            let si = match series_index.get(&ser) {
+                Some(&i) => i,
+                None => {
+                    series_order.push(ser.clone());
+                    series_index.insert(ser, series_order.len() - 1);
+                    series_order.len() - 1
+                }
+            };
+            let entry = pairs.entry((li, si)).or_insert_with(|| {
+                label_series[li].push(si);
+                (0.0, 0)
+            });
+            entry.0 += val;
+            entry.1 += 1;
         }
+        let mean = |li: usize, si: usize| pairs.get(&(li, si)).map(|&(s, c)| s / c as f64);
 
         let pal = Palette::category10();
         let series_colors: Vec<String> = (0..series_order.len())
@@ -274,44 +291,21 @@ pub fn run(args: BarArgs) -> Result<(), String> {
 
         // If every x-label maps to exactly one series (1-to-1), use simple per-bar coloring
         // instead of a grouped layout (which would leave empty sub-bars off-center).
-        let is_one_to_one = label_order.len() == series_order.len()
-            && label_order.iter().all(|lbl| {
-                series_order
-                    .iter()
-                    .any(|ser| cnts.contains_key(&(lbl.clone(), ser.clone())))
-                    && series_order
-                        .iter()
-                        .filter(|ser| cnts.contains_key(&(lbl.clone(), (*ser).clone())))
-                        .count()
-                        == 1
-            });
+        let is_one_to_one =
+            label_order.len() == series_order.len() && label_series.iter().all(|s| s.len() == 1);
 
         if is_one_to_one {
             // Simple mode: one colored bar per x-label
-            let pairs: Vec<(String, f64)> = label_order
-                .iter()
-                .map(|lbl| {
-                    let ser = series_order
-                        .iter()
-                        .find(|ser| cnts.contains_key(&(lbl.clone(), (*ser).clone())))
-                        .unwrap();
-                    let key = (lbl.clone(), ser.clone());
-                    let val = sums[&key] / cnts[&key] as f64;
-                    (lbl.clone(), val)
-                })
-                .collect();
-            let bar_colors: Vec<String> = label_order
+            let bars: Vec<(String, f64)> = label_order
                 .iter()
                 .enumerate()
-                .map(|(i, lbl)| {
-                    let si = series_order
-                        .iter()
-                        .position(|ser| cnts.contains_key(&(lbl.clone(), ser.clone())))
-                        .unwrap_or(i);
-                    series_colors[si].clone()
-                })
+                .map(|(li, lbl)| (lbl.clone(), mean(li, label_series[li][0]).unwrap_or(0.0)))
                 .collect();
-            plot = plot.with_bars(pairs);
+            let bar_colors: Vec<String> = label_series
+                .iter()
+                .map(|s| series_colors[s[0]].clone())
+                .collect();
+            plot = plot.with_bars(bars);
             // Color each bar individually by rebuilding groups with per-bar colors
             for (i, group) in plot.groups.iter_mut().enumerate() {
                 if let Some(bar) = group.bars.first_mut() {
@@ -320,19 +314,18 @@ pub fn run(args: BarArgs) -> Result<(), String> {
             }
             // No legend needed: x-axis labels already identify each bar
         } else {
-            for lbl in &label_order {
-                let bar_values: Vec<(f64, &str)> = series_order
-                    .iter()
-                    .enumerate()
-                    .map(|(si, ser)| {
-                        let key = (lbl.clone(), ser.clone());
-                        let val = if let (Some(&s), Some(&c)) = (sums.get(&key), cnts.get(&key)) {
-                            s / c as f64
-                        } else {
-                            0.0
-                        };
-                        (val, series_colors[si].as_str())
-                    })
+            // One bar per label and series, absent pairs included, so the grid is checked
+            // against the dense-matrix cell limit before any group is built.
+            check_pivot_cells(
+                "bar --color-by",
+                label_order.len(),
+                "labels",
+                series_order.len(),
+                "--color-by values",
+            )?;
+            for (li, lbl) in label_order.iter().enumerate() {
+                let bar_values: Vec<(f64, &str)> = (0..series_order.len())
+                    .map(|si| (mean(li, si).unwrap_or(0.0), series_colors[si].as_str()))
                     .collect();
                 plot = plot.with_group(lbl, bar_values);
             }

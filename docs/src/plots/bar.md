@@ -286,7 +286,7 @@ Bar chart from label/value pairs.
 
 #### Grouped bar chart (`--color-by`)
 
-`--color-by` pivots the data into a grouped bar chart — one colored sub-bar per unique value in the specified column, using the active palette. When every x-label maps to exactly one series value (e.g. `--color-by` on the same column as `--label-col`), kuva falls back to simple per-bar coloring so bars stay centered under their tick labels.
+`--color-by` pivots the data into a grouped bar chart — one colored sub-bar per unique value in the specified column, using the active palette. When every x-label maps to exactly one series value (e.g. `--color-by` on the same column as `--label-col`), kuva falls back to simple per-bar coloring so bars stay centered under their tick labels. Otherwise there is one bar for every label and series, so distinct labels times distinct series may be at most 1,000,000; larger input is an error.
 
 ```bash
 kuva bar bar.tsv --label-col category --value-col count --color "#4682b4"

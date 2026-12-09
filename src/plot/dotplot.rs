@@ -1,4 +1,5 @@
 use crate::plot::colormap::ColorMap;
+use crate::plot::first_seen::FirstSeen;
 
 /// A single point in a dot plot grid.
 pub struct DotPoint {
@@ -146,18 +147,16 @@ impl DotPlot {
         F: Into<f64>,
         G: Into<f64>,
     {
+        let mut seen_x = FirstSeen::new(&self.x_categories);
+        let mut seen_y = FirstSeen::new(&self.y_categories);
         for (x_cat, y_cat, size, color) in iter {
             let x_cat: String = x_cat.into();
             let y_cat: String = y_cat.into();
             let size: f64 = size.into();
             let color: f64 = color.into();
 
-            if !self.x_categories.contains(&x_cat) {
-                self.x_categories.push(x_cat.clone());
-            }
-            if !self.y_categories.contains(&y_cat) {
-                self.y_categories.push(y_cat.clone());
-            }
+            seen_x.add(&mut self.x_categories, &x_cat);
+            seen_y.add(&mut self.y_categories, &y_cat);
 
             self.points.push(DotPoint {
                 x_cat,

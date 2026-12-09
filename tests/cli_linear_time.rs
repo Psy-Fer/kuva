@@ -96,3 +96,15 @@ fn radar_one_series_per_row_is_fast() {
     );
     assert!(svg.contains("R9999"));
 }
+
+#[test]
+fn bar_wide_format_with_many_distinct_labels_is_fast() {
+    // Multi-column --y checked each label against every label seen so far.
+    let mut tsv = String::from("label\ta\tb\n");
+    // 150,000 labels: about 2.5 minutes for the old debug build, a few seconds now.
+    for i in 0..150_000 {
+        tsv.push_str(&format!("L{i}\t{i}\t1\n"));
+    }
+    let svg = run_within(&["bar", "--y", "a", "--y", "b"], tsv, LIMIT);
+    assert!(svg.contains("L149999"));
+}

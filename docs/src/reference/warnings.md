@@ -53,7 +53,8 @@ The one-call helpers (`render_to_svg`, `render_to_png`, `render_to_raster`, `ren
 A few inputs are refused outright rather than drawn differently:
 
 - **PNG size.** The PNG backend draws at most `MAX_RASTER_PIXELS` (2^28, about 16,384 x 16,384) pixels after scaling. A larger image is an `Err` from `RasterBackend::render_scene` and the one-call PNG helpers, and an error message from the CLI. Use a smaller `--width`/`--height` or `--scale`, or SVG output.
-- **CLI matrices.** A heatmap or clustermap input, and the matrix pivoted from long-format input (`heatmap --long-format`, `rose --group-by`, `surface3d`), may have at most 1,000,000 cells.
+- **CLI matrices.** A heatmap or clustermap input, and the matrix pivoted from long-format input (`heatmap --long-format`, `rose --group-by`, `surface3d`, and `bar --color-by` when it draws a grouped chart), may have at most 1,000,000 cells.
+- **CLI column globs.** The globs given to one multi-column argument may make at most 2^25 comparisons against header names in total. See [Ranges and globs](../cli/index.md#ranges-and-globs-multi-column-arguments).
 - **CLI parquet input.** A parquet file may give at most 100,000,000 cells (rows times selected columns) and 2 GiB of cell text. A parquet file declares its own row count, and its encodings can describe millions of rows in a few bytes, so a small file can expand to far more data than its size suggests. See [Parquet input](../cli/index.md#parquet-input).
 - **Fonts.** Collections over 1,024 faces, or listing a face twice, fail to register, and so do files over 512 MiB or with more name records than the limits allow. See [Fonts](./fonts.md#limits).
 - **CLI terminal size.** `--term-width` may be at most 2000 and `--term-height` at most 1000.
