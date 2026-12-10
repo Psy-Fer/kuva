@@ -48,7 +48,7 @@ pub(crate) struct FontFile {
     check: std::sync::Mutex<OutlineCheck>,
 }
 
-/// What [`outlines_ok`] has spent and found for one font file. The step
+/// What [`tables_ok`] has spent and found for one font file. The step
 /// budget is shared by all faces, so a collection can't multiply the work,
 /// and each table's result is kept, so faces that share a table (as the
 /// faces of a CJK collection share one `CFF` table) check it once.
@@ -72,6 +72,8 @@ enum TableKey {
     /// `glyf` and `loca` ranges, long `loca` offsets, glyph count.
     Glyf((usize, usize), (usize, usize), bool, u16),
     Cff((usize, usize)),
+    Cmap((usize, usize)),
+    Kern((usize, usize)),
 }
 
 /// What registration saw of a font file, checked again when it is read in full.
@@ -221,8 +223,8 @@ pub(crate) struct Face {
     /// walks the whole cmap, which made registering a directory of hundreds of
     /// faces take a second when most of them are never drawn.
     metrics: OnceLock<Arc<FontMetrics>>,
-    /// Whether the face passed [`glyph_components_ok`], checked on first use.
-    outlines_ok: OnceLock<bool>,
+    /// Whether the face passed [`tables_ok`], checked on first use.
+    tables_ok: OnceLock<bool>,
     /// The face parsed for the PNG rasteriser, built on first use. `None` when
     /// fontdue cannot read a face ttf-parser could (it then draws as DejaVu).
     #[cfg(feature = "png")]
@@ -244,13 +246,14 @@ impl fmt::Debug for Face {
 
 impl Face {
     /// The font file's bytes, read on first use (see [`FontFile::bytes`]), or
-    /// `None` when this face's glyphs fail [`glyph_components_ok`]. The PNG
-    /// rasteriser outlines every glyph of a font when it loads it, and the PDF
-    /// backend and browsers outline the glyphs they draw, so such a face is not
-    /// handed to any of them: it draws as the bundled DejaVu Sans, with a warning.
+    /// `None` when this face fails [`tables_ok`]. The PNG rasteriser outlines
+    /// every glyph the `cmap` maps and reads `cmap` and `kern` in full when it
+    /// loads a font, and the PDF backend and browsers outline the glyphs they
+    /// draw, so such a face is not handed to any of them: it draws as the
+    /// bundled DejaVu Sans, with a warning.
     fn bytes(&self) -> Option<&Arc<[u8]>> {
         let bytes = self.file.bytes()?;
-        let ok = *self.outlines_ok.get_or_init(|| {
+        let ok = *self.tables_ok.get_or_init(|| {
             let Ok(face) = ttf_parser::Face::parse(bytes, self.index) else {
                 return true;
             };
@@ -266,23 +269,11 @@ impl Face {
                     .check
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                outlines_ok(&face, bytes, &mut check).err()
+                tables_ok(&face, bytes, &mut check).err()
             };
             if let Some(reason) = refusal {
                 eprintln!(
                     "kuva: warning: font family {:?} {reason}; its text is drawn in DejaVu Sans",
-                    self.info.family
-                );
-                return false;
-            }
-            let lookups = face
-                .raw_face()
-                .table(ttf_parser::Tag::from_bytes(b"cmap"))
-                .map_or(0, cmap_lookups);
-            if lookups > MAX_CMAP_LOOKUPS {
-                eprintln!(
-                    "kuva: warning: font family {:?} has a cmap that claims more than \
-                     {MAX_CMAP_LOOKUPS} codepoint lookups; its text is drawn in DejaVu Sans",
                     self.info.family
                 );
                 return false;
@@ -344,7 +335,9 @@ impl Face {
             .as_deref()
     }
 
-    /// The face as a fontdue font for the PNG backend, parsed once.
+    /// The face as a fontdue font for the PNG backend, parsed once. GSUB
+    /// glyphs are not loaded: kuva draws only the glyphs the `cmap` maps, and
+    /// fontdue's GSUB pass walks coverage ranges the glyph check doesn't count.
     #[cfg(feature = "png")]
     pub(crate) fn raster_font(&self) -> Option<&fontdue::Font> {
         self.raster
@@ -353,6 +346,7 @@ impl Face {
                     &self.bytes()?[..],
                     fontdue::FontSettings {
                         collection_index: self.index,
+                        load_substitutions: false,
                         ..fontdue::FontSettings::default()
                     },
                 )
@@ -760,7 +754,7 @@ fn insert(file: Arc<FontFile>, infos: Vec<FontInfo>) -> Vec<FontInfo> {
             file: Arc::clone(&file),
             index,
             metrics: OnceLock::new(),
-            outlines_ok: OnceLock::new(),
+            tables_ok: OnceLock::new(),
             #[cfg(feature = "png")]
             raster: OnceLock::new(),
             #[cfg(feature = "embed_font")]
@@ -911,13 +905,40 @@ pub const MAX_NAME_RECORD_BYTES: usize = 4 << 20;
 /// or one that uses itself, draws as the bundled DejaVu Sans.
 pub const MAX_GLYPH_COMPONENTS: u64 = 1024;
 
-/// Most steps the composite glyph check ([`MAX_GLYPH_COMPONENTS`]) may take
-/// for one font file: one per glyph and one per component record, counted
-/// across every face of a collection. A large font takes a few hundred
-/// thousand. A file over this (a `loca` table can point tens of thousands of
-/// glyphs at the same run of component records) draws as the bundled DejaVu
-/// Sans, and so do the faces of a collection checked after the budget ran out.
+/// Most outline points one TrueType glyph may expand to: the points its
+/// simple glyphs declare, counted once per use through composite glyphs. A
+/// simple glyph can declare up to 65,536; real glyphs have tens to a few
+/// thousand. A face with a glyph over this draws as the bundled DejaVu Sans.
+pub const MAX_GLYPH_POINTS: u64 = 1 << 16;
+
+/// Most outline points all the glyphs of one TrueType face may expand to
+/// together, counted as for [`MAX_GLYPH_POINTS`]. The PNG rasteriser outlines
+/// every glyph the `cmap` maps when it loads a face and keeps the outlines,
+/// about 40 bytes per point, so this bounds that work and memory. `loca` can
+/// give many glyph ids the same bytes, and each id is counted. DejaVu Sans
+/// has about 200,000 and the largest TrueType CJK font tested (AR PL UMing,
+/// 27,000 glyphs) 6.6 million. A face over this draws as the bundled DejaVu
+/// Sans.
+pub const MAX_FACE_POINTS: u64 = 1 << 24;
+
+/// Most steps the table checks may take for one font file, counted across
+/// every face of a collection: one per glyph and per component record for
+/// the composite glyph check ([`MAX_GLYPH_COMPONENTS`]), one per charstring
+/// operand, operator and call for CFF outlines, one per encoding record,
+/// segment and group for `cmap`, and one per subtable and kerning pair for
+/// `kern`. A large font takes a few hundred thousand, a CJK collection with
+/// CFF outlines tens of millions. A file over this (a `loca` table can point
+/// tens of thousands of glyphs at the same run of component records) draws as
+/// the bundled DejaVu Sans, and so do the faces of a collection checked after
+/// the budget ran out.
 pub const MAX_GLYPH_CHECK_STEPS: u64 = 1 << 26;
+
+/// Most kerning pairs the PNG rasteriser may build from a face's `kern`
+/// table when it loads it. A format 3 subtable (AAT) gives every pair of
+/// glyphs a value, so it builds glyph count squared pairs: at most 2,048
+/// glyphs. kuva doesn't apply kerning, but fontdue reads the table anyway. A
+/// face over this draws as the bundled DejaVu Sans.
+pub const MAX_KERN_PAIRS: u64 = 1 << 22;
 
 /// Most codepoint lookups a registered face's `cmap` may ask for when the PNG
 /// backend loads it. fontdue visits every codepoint each subtable claims,
@@ -1066,42 +1087,89 @@ fn family_name(face: &ttf_parser::Face) -> Option<String> {
 /// The codepoint lookups fontdue makes when it loads a face with this raw
 /// `cmap` table: for each encoding record, the codes ttf-parser's `codepoints`
 /// visits in its subtable, times the groups scanned per lookup for format 13.
-/// Saturates. Each distinct subtable is counted once however many records
-/// point at it, so this is linear in the table size. A subtable that can't be
-/// read counts as 0, as fontdue skips it too.
-fn cmap_lookups(cmap: &[u8]) -> u64 {
+/// Saturates, and stops once the count is over [`MAX_CMAP_LOOKUPS`] (the
+/// result is then some value over it). Each distinct subtable is counted once
+/// however many records point at it, and every record, segment and group read
+/// is taken from `steps`, as subtables at different offsets can overlap. A
+/// subtable that can't be read counts as 0, as fontdue skips it too.
+fn cmap_lookups(cmap: &[u8], steps: &mut u64) -> Result<u64, String> {
     let u16_at = |o: usize| cmap.get(o..o + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
     let u32_at = |o: usize| {
         cmap.get(o..o + 4)
             .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     };
+    fn take(steps: &mut u64, k: u64) -> Result<(), String> {
+        *steps = steps.checked_sub(k).ok_or_else(too_slow)?;
+        Ok(())
+    }
     // Codes claimed by the subtable at `off`, times the cost of a lookup.
-    let subtable = |off: usize| -> u64 {
-        match u16_at(off) {
+    let subtable = |off: usize, steps: &mut u64| -> Result<u64, String> {
+        Ok(match u16_at(off) {
             Some(0) => 256,
-            // At most 256 single-byte codes and 256 runs of up to 256.
-            Some(2) => 0x1_0100,
+            Some(2) => {
+                // ttf-parser visits, for each high byte, one code when it
+                // uses subheader 0 and `entryCount` codes from `firstCode`
+                // otherwise, and stops at the first code past 0xFFFF.
+                take(steps, 256)?;
+                let keys = off + 6;
+                let headers = keys + 512;
+                let mut codes = 0u64;
+                for high in 0u16..256 {
+                    let Some(key) = u16_at(keys + 2 * usize::from(high)) else {
+                        break;
+                    };
+                    let i = usize::from(key / 8);
+                    let (Some(first), Some(count)) =
+                        (u16_at(headers + 8 * i), u16_at(headers + 8 * i + 2))
+                    else {
+                        break;
+                    };
+                    if i == 0 {
+                        codes += 1;
+                        continue;
+                    }
+                    let Some(base) = first.checked_add(high << 8) else {
+                        break;
+                    };
+                    codes += u64::from(count).min(0x1_0000 - u64::from(base));
+                }
+                codes
+            }
             Some(4) => {
                 let segs = usize::from(u16_at(off + 6).unwrap_or(0) / 2);
                 let (ends, starts) = (off + 14, off + 16 + 2 * segs);
-                (0..segs)
-                    .map_while(|i| Some((u16_at(starts + 2 * i)?, u16_at(ends + 2 * i)?)))
-                    .take_while(|&(start, end)| !(start == 0xFFFF && end == 0xFFFF))
-                    .map(|(start, end)| u64::from(end.saturating_sub(start)) + 1)
-                    .fold(0, u64::saturating_add)
+                let mut codes = 0u64;
+                for i in 0..segs {
+                    take(steps, 1)?;
+                    let (Some(start), Some(end)) = (u16_at(starts + 2 * i), u16_at(ends + 2 * i))
+                    else {
+                        break;
+                    };
+                    if start == 0xFFFF && end == 0xFFFF {
+                        break;
+                    }
+                    codes += u64::from(end.saturating_sub(start)) + 1;
+                }
+                codes
             }
             Some(6) => u64::from(u16_at(off + 8).unwrap_or(0)),
             Some(10) => u64::from(u32_at(off + 16).unwrap_or(0)),
             Some(f @ (12 | 13)) => {
                 let groups = u64::from(u32_at(off + 12).unwrap_or(0));
-                let codes = (0..groups as usize)
-                    .map_while(|i| {
-                        let g = off + 16 + 12 * i;
-                        Some((u32_at(g)?, u32_at(g + 4)?))
-                    })
-                    .filter(|&(start, end)| end >= start)
-                    .map(|(start, end)| u64::from(end - start) + 1)
-                    .fold(0, u64::saturating_add);
+                let mut codes = 0u64;
+                for i in 0..groups as usize {
+                    take(steps, 1)?;
+                    let g = off + 16 + 12 * i;
+                    let (Some(start), Some(end)) = (u32_at(g), u32_at(g + 4)) else {
+                        break;
+                    };
+                    if end >= start {
+                        codes = codes.saturating_add(u64::from(end - start) + 1);
+                    }
+                    if codes > MAX_CMAP_LOOKUPS {
+                        break;
+                    }
+                }
                 if f == 13 {
                     codes.saturating_mul(groups)
                 } else {
@@ -1109,50 +1177,100 @@ fn cmap_lookups(cmap: &[u8]) -> u64 {
                 }
             }
             _ => 0,
-        }
+        })
     };
     let records = usize::from(u16_at(2).unwrap_or(0));
+    // Only looked up, never iterated, so its order doesn't matter.
     let mut seen: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
     let mut total = 0u64;
     for r in 0..records {
+        take(steps, 1)?;
         let Some(off) = u32_at(4 + 8 * r + 4) else {
             break;
         };
         let off = off as usize;
-        let n = *seen.entry(off).or_insert_with(|| subtable(off));
+        let n = match seen.get(&off) {
+            Some(&n) => n,
+            None => {
+                let n = subtable(off, steps)?;
+                seen.insert(off, n);
+                n
+            }
+        };
         total = total.saturating_add(n);
+        if total > MAX_CMAP_LOOKUPS {
+            break;
+        }
     }
-    total
+    Ok(total)
 }
 
-/// Does every glyph of a TrueType face expand to at most
-/// [`MAX_GLYPH_COMPONENTS`] outlines, with no glyph using itself? Each glyph's
-/// expansion is counted once from its parts' counts, and each glyph may have
-/// at most [`MAX_GLYPH_COMPONENTS`] component records, so the work is linear
-/// in the number of glyphs however they nest. It is also taken from `steps`,
-/// the file's [`MAX_GLYPH_CHECK_STEPS`] budget, because `loca` can point many
-/// glyphs at the same records and a collection's faces can share one `glyf`.
-/// The error is the reason, worded to follow "font family X". Faces without a
-/// `glyf` table (CFF outlines) pass: their charstrings are not checked.
-/// The refusal for a file whose outline checks ran out of steps.
+/// The kerning pairs fontdue builds from a `kern` table, read the way its
+/// `TableKern::new` reads it: subtables in order until the first horizontal
+/// format 0 (one pair per record) or format 3 (glyph count squared) one.
+/// fontdue moves past a subtable by its stated length, which can be 0, so
+/// each subtable visited takes a step from `steps`.
+fn kern_pairs(kern: &[u8], steps: &mut u64) -> Result<u64, String> {
+    let u8_at = |o: usize| kern.get(o).copied();
+    let u16_at = |o: usize| kern.get(o..o + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    let u32_at = |o: usize| {
+        kern.get(o..o + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let (apple, subtables, mut at) = match u16_at(0) {
+        Some(0) => (false, u16_at(2).map(u32::from), 4),
+        Some(1) => (true, u32_at(4), 8),
+        _ => return Ok(0),
+    };
+    for _ in 0..subtables.unwrap_or(0) {
+        *steps = steps.checked_sub(1).ok_or_else(too_slow)?;
+        let start = at;
+        // (length, format, horizontal, header size)
+        let header = if apple {
+            (|| {
+                let length = u32_at(start)? as usize;
+                let cov = u8_at(start + 4)?;
+                Some((length, u8_at(start + 5)?, cov & 0x80 == 0, 8))
+            })()
+        } else {
+            (|| {
+                let length = usize::from(u16_at(start + 2)?);
+                let format = u8_at(start + 4)?;
+                Some((length, format, u8_at(start + 5)? & 1 == 1, 6))
+            })()
+        };
+        let Some((length, format, horizontal, size)) = header else {
+            return Ok(0);
+        };
+        match format {
+            0 | 3 if horizontal => {
+                let n = u64::from(u16_at(start + size).unwrap_or(0));
+                return Ok(if format == 0 { n } else { n * n });
+            }
+            0 | 3 => at = start + size,
+            _ => at = start + length,
+        }
+    }
+    Ok(0)
+}
+
+/// The refusal for a file whose table checks ran out of steps.
 fn too_slow() -> String {
     format!(
-        "has glyph outlines that take more than {MAX_GLYPH_CHECK_STEPS} steps to check \
+        "has tables that take more than {MAX_GLYPH_CHECK_STEPS} steps to check \
          (counted over all faces of a collection)"
     )
 }
 
-/// Run the outline checks a face needs before its bytes go to an outliner:
-/// [`glyph_components_ok`] for a `glyf` table and [`super::cff::charstrings_ok`]
-/// for a `CFF` table, each once per table of the file. A `CFF2` table
-/// (variable OpenType outlines) is refused: its `blend` operator changes the
-/// operand stack by an amount set in the variation store, which the
-/// charstring check doesn't read yet.
-fn outlines_ok(
-    face: &ttf_parser::Face,
-    file: &[u8],
-    check: &mut OutlineCheck,
-) -> Result<(), String> {
+/// Run the checks a face needs before its bytes go to an outliner or the PNG
+/// rasteriser's loader: [`glyph_components_ok`] for a `glyf` table,
+/// [`super::cff::charstrings_ok`] for a `CFF` table, [`cmap_lookups`] for
+/// `cmap` and [`kern_pairs`] for `kern`, each once per table of the file and
+/// all from the file's one step budget. A `CFF2` table (variable OpenType
+/// outlines) is refused: its `blend` operator changes the operand stack by an
+/// amount set in the variation store, which the charstring check doesn't read
+/// yet.
+fn tables_ok(face: &ttf_parser::Face, file: &[u8], check: &mut OutlineCheck) -> Result<(), String> {
     use ttf_parser::{head::IndexToLocationFormat, Tag};
     let raw = face.raw_face();
     if raw.table(Tag::from_bytes(b"CFF2")).is_some() {
@@ -1183,9 +1301,40 @@ fn outlines_ok(
             super::cff::charstrings_ok(cff, steps, &too_slow)
         })?;
     }
+    if let Some(cmap) = raw.table(Tag::from_bytes(b"cmap")) {
+        run(TableKey::Cmap(range(cmap)), &|steps| {
+            if cmap_lookups(cmap, steps)? > MAX_CMAP_LOOKUPS {
+                return Err(format!(
+                    "has a cmap that claims more than {MAX_CMAP_LOOKUPS} codepoint lookups"
+                ));
+            }
+            Ok(())
+        })?;
+    }
+    if let Some(kern) = raw.table(Tag::from_bytes(b"kern")) {
+        run(TableKey::Kern(range(kern)), &|steps| {
+            if kern_pairs(kern, steps)? > MAX_KERN_PAIRS {
+                return Err(format!(
+                    "has a kern table with more than {MAX_KERN_PAIRS} kerning pairs"
+                ));
+            }
+            Ok(())
+        })?;
+    }
     Ok(())
 }
 
+/// Does every glyph of a TrueType face expand to at most
+/// [`MAX_GLYPH_COMPONENTS`] outlines and [`MAX_GLYPH_POINTS`] points, with no
+/// glyph using itself, and do all its glyphs together expand to at most
+/// [`MAX_FACE_POINTS`] points? Each glyph's expansion is counted once from its
+/// parts' counts, and each glyph may have at most [`MAX_GLYPH_COMPONENTS`]
+/// component records, so the work is linear in the number of glyphs however
+/// they nest. It is also taken from `steps`, the file's
+/// [`MAX_GLYPH_CHECK_STEPS`] budget, because `loca` can point many glyphs at
+/// the same records and a collection's faces can share one `glyf`. The error
+/// is the reason, worded to follow "font family X". Faces without a `glyf`
+/// table (CFF outlines) pass.
 fn glyph_components_ok(face: &ttf_parser::Face, steps: &mut u64) -> Result<(), String> {
     use ttf_parser::{head::IndexToLocationFormat, Tag};
     let too_many = || {
@@ -1266,36 +1415,53 @@ fn glyph_components_ok(face: &ttf_parser::Face, steps: &mut u64) -> Result<(), S
         Ok(out)
     };
     // The glyphs a composite glyph is built from, under either layout (both
-    // lists when they differ, so the count covers what either parser draws).
-    // Empty for a simple glyph or one that can't be read.
-    let mut parts = |g: usize| -> Result<Vec<usize>, String> {
+    // lists when they differ, so the count covers what either parser draws),
+    // and the points a simple glyph declares: the last contour's end point
+    // plus one, which is how many points both parsers step through. No parts
+    // and no points for a glyph that can't be read.
+    let mut parts = |g: usize| -> Result<(Vec<usize>, u64), String> {
         take(1)?;
         let (Some(start), Some(end)) = (offset(g), offset(g + 1)) else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         };
         let Some(data) = glyf.get(start..end) else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         };
-        if data.len() < 10 || i16::from_be_bytes([data[0], data[1]]) >= 0 {
-            return Ok(Vec::new());
+        if data.len() < 10 {
+            return Ok((Vec::new(), 0));
+        }
+        let contours = i16::from_be_bytes([data[0], data[1]]);
+        if contours >= 0 {
+            let last = 10 + 2 * usize::from(contours.unsigned_abs());
+            let points = match data.get(last.saturating_sub(2)..last) {
+                Some(b) if contours > 0 => u64::from(u16::from_be_bytes([b[0], b[1]])) + 1,
+                _ => 0,
+            };
+            return Ok((Vec::new(), points));
         }
         let a = records(data, true).map_err(|()| too_many())?;
         let b = records(data, false).map_err(|()| too_many())?;
         take((a.len() + b.len()) as u64)?;
-        Ok(if a == b { a } else { [a, b].concat() })
+        Ok((if a == b { a } else { [a, b].concat() }, 0))
     };
+
     const NEW: u64 = 0;
     const ON_STACK: u64 = u64::MAX;
-    // Expanded outline count per glyph, NEW until visited.
+    // Expanded outline count per glyph, NEW until visited, and expanded
+    // points per glyph once its count is known.
     let mut count = vec![NEW; n];
+    let mut points = vec![0u64; n];
+    let mut face_points = 0u64;
     for root in 0..n {
         if count[root] != NEW {
             continue;
         }
-        // Depth-first with an explicit stack: (glyph, its parts, next part).
+        // Depth-first with an explicit stack: (glyph, its parts, its own
+        // points, next part).
         count[root] = ON_STACK;
-        let mut stack = vec![(root, parts(root)?, 0usize)];
-        while let Some((g, ps, next)) = stack.last_mut() {
+        let (ps, own) = parts(root)?;
+        let mut stack = vec![(root, ps, own, 0usize)];
+        while let Some((g, ps, own, next)) = stack.last_mut() {
             if let Some(&p) = ps.get(*next) {
                 *next += 1;
                 if p >= n {
@@ -1305,8 +1471,8 @@ fn glyph_components_ok(face: &ttf_parser::Face, steps: &mut u64) -> Result<(), S
                     ON_STACK => return Err(too_many()), // uses itself
                     NEW => {
                         count[p] = ON_STACK;
-                        let pp = parts(p)?;
-                        stack.push((p, pp, 0));
+                        let (pp, pown) = parts(p)?;
+                        stack.push((p, pp, pown, 0));
                     }
                     _ => {}
                 }
@@ -1320,7 +1486,25 @@ fn glyph_components_ok(face: &ttf_parser::Face, steps: &mut u64) -> Result<(), S
             if total > MAX_GLYPH_COMPONENTS {
                 return Err(too_many());
             }
+            let pts = ps
+                .iter()
+                .filter(|&&p| p < n)
+                .fold(*own, |acc, &p| acc.saturating_add(points[p]));
+            if pts > MAX_GLYPH_POINTS {
+                return Err(format!(
+                    "has a glyph with more than {MAX_GLYPH_POINTS} outline points"
+                ));
+            }
             count[g] = total;
+            points[g] = pts;
+            // Every glyph id is counted, even ids `loca` gives the same bytes:
+            // the rasteriser outlines each id it loads.
+            face_points += pts;
+            if face_points > MAX_FACE_POINTS {
+                return Err(format!(
+                    "has glyphs with more than {MAX_FACE_POINTS} outline points in all"
+                ));
+            }
             stack.pop();
         }
     }
@@ -1405,7 +1589,7 @@ mod tests {
             crate::fonts::dejavu_sans_bold(),
             crate::fonts::dejavu_sans_mono(),
         ] {
-            let n = cmap_lookups(raw_cmap(bytes));
+            let n = cmap_lookups(raw_cmap(bytes), &mut MAX_GLYPH_CHECK_STEPS.clone()).unwrap();
             assert!((1_000..MAX_CMAP_LOOKUPS / 10).contains(&n), "{n}");
         }
     }
@@ -1413,7 +1597,9 @@ mod tests {
     #[test]
     fn crafted_cmaps_count_every_claimed_code() {
         use crate::render::text_metrics::test_font::{cmap, font, format12, format13};
-        let lookups = |c: Vec<u8>| cmap_lookups(raw_cmap(&font("Kuva Cmap Count", c)));
+        let lookups = |c: Vec<u8>| {
+            cmap_lookups(raw_cmap(&font("Kuva Cmap Count", c)), &mut u64::MAX.clone()).unwrap()
+        };
         // One group: its codes. Format 13 also pays for scanning its groups.
         assert_eq!(lookups(cmap(1, format12(&[(0x20, 0x7E, 1)]))), 95);
         let two = [(0x20, 0x7E, 1), (0x100, 0x100, 1)];
@@ -1987,7 +2173,13 @@ mod tests {
         };
         let families = ["Kuva Budget A", "Kuva Budget B", "Kuva Budget C"];
         let fonts: Vec<Vec<u8>> = families.iter().map(|f| font(f)).collect();
-        let one_face = check(&fonts[0]).unwrap();
+        // Steps all of one face's table checks take.
+        let one_face = {
+            let face = ttf_parser::Face::parse(&fonts[0], 0).unwrap();
+            let mut check = OutlineCheck::new().into_inner().unwrap();
+            tables_ok(&face, &fonts[0], &mut check).unwrap();
+            MAX_GLYPH_CHECK_STEPS - check.steps
+        };
         register_font_bytes(collection(&fonts)).unwrap();
         let faces: Vec<Arc<Face>> = families.iter().map(|f| face_of(f)).collect();
         assert!(Arc::ptr_eq(&faces[0].file, &faces[2].file));
@@ -1997,6 +2189,245 @@ mod tests {
         assert!(faces[1].bytes().is_some());
         assert!(faces[2].bytes().is_none());
         assert_eq!(faces[0].file.check.lock().unwrap().steps, 0);
+    }
+
+    /// A font whose glyph 1 is a square declaring `points` points, with the
+    /// given composites from glyph 2 and `glyphs` glyphs in all.
+    fn points_font(points: u16, composites: Vec<Vec<u16>>, glyphs: usize) -> Vec<u8> {
+        use crate::render::text_metrics::test_font::{cmap, font_spec, format12, Spec};
+        font_spec(
+            "Kuva Points",
+            cmap(1, format12(&[(0x41, 0x41, 1)])),
+            &Spec {
+                advances: vec![500; glyphs],
+                square: Some(500),
+                square_points: points,
+                composites,
+                ..Spec::default()
+            },
+        )
+    }
+
+    /// Points ttf-parser steps through when it outlines glyph `g`: one
+    /// builder call per point, plus the line closing each contour.
+    fn outlined_points(bytes: &[u8], g: u16) -> usize {
+        struct Count(usize);
+        impl ttf_parser::OutlineBuilder for Count {
+            fn move_to(&mut self, _: f32, _: f32) {
+                self.0 += 1;
+            }
+            fn line_to(&mut self, _: f32, _: f32) {
+                self.0 += 1;
+            }
+            fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {
+                self.0 += 1;
+            }
+            fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {
+                self.0 += 1;
+            }
+            fn close(&mut self) {
+                self.0 -= 1;
+            }
+        }
+        let face = ttf_parser::Face::parse(bytes, 0).unwrap();
+        let mut count = Count(0);
+        face.outline_glyph(ttf_parser::GlyphId(g), &mut count);
+        count.0
+    }
+
+    /// Finding 01Tpht7j: the glyph check counted outlines, not the points in
+    /// them, so one composite of 1,000 copies of a 65,535-point glyph passed.
+    #[test]
+    fn outline_points_are_counted_through_composite_glyphs() {
+        // The test font's square really is outlined with the points it declares.
+        let big = points_font(60_000, vec![], 2);
+        assert_eq!(outlined_points(&big, 1), 60_000);
+        assert!(check(&big).is_ok());
+        // Four uses of a 16,384-point glyph are at the per-glyph limit, and
+        // four of a 16,385-point one are over it.
+        const { assert!(4 * 16_384 == MAX_GLYPH_POINTS) };
+        assert!(check(&points_font(16_384, vec![vec![1; 4]], 3)).is_ok());
+        let over = points_font(16_385, vec![vec![1; 4]], 3);
+        assert_eq!(outlined_points(&over, 2), 4 * 16_385);
+        let err = check(&over).unwrap_err();
+        assert!(
+            err.contains("a glyph with more than 65536 outline points"),
+            "{err}"
+        );
+        // Through two levels: 2 x 2 x 16,385.
+        let nested = points_font(16_385, vec![vec![1, 1], vec![2, 2]], 4);
+        assert!(check(&nested).unwrap_err().contains("outline points"));
+    }
+
+    /// Finding 01Tpht7j: `loca` can point many glyph ids at one large glyph,
+    /// and the PNG rasteriser outlines each id it loads, so every id counts
+    /// toward the face's points.
+    #[test]
+    fn glyph_ids_sharing_one_glyph_each_count_toward_the_face_points() {
+        use crate::render::text_metrics::test_font::overlap_glyph;
+        // Glyphs 1, 3, 5, ... all use the 60,000-point square: 279 of them
+        // in 558 glyphs are within 2^24 points, 280 in 560 are over.
+        const { assert!(279 * 60_000 <= MAX_FACE_POINTS && 280 * 60_000 > MAX_FACE_POINTS) };
+        let within = overlap_glyph(&points_font(60_000, vec![], 558), 1);
+        assert_eq!(outlined_points(&within, 557), 60_000);
+        assert!(check(&within).is_ok());
+        let over = overlap_glyph(&points_font(60_000, vec![], 560), 1);
+        let err = check(&over).unwrap_err();
+        assert!(
+            err.contains("more than 16777216 outline points in all"),
+            "{err}"
+        );
+    }
+
+    /// Finding 01KgN9BU: a format 2 subtable was charged a constant 65,792
+    /// codes, while ttf-parser visits `entryCount` codes for each high byte.
+    /// The count now matches what it visits, or exceeds it.
+    #[test]
+    fn format2_subtables_are_counted_from_their_entry_counts() {
+        use crate::render::text_metrics::test_font::{cmap, font, format2};
+        let visited = |bytes: &[u8]| {
+            let face = ttf_parser::Face::parse(bytes, 0).unwrap();
+            let mut n = 0u64;
+            for sub in face.tables().cmap.unwrap().subtables {
+                sub.codepoints(|_| n += 1);
+            }
+            n
+        };
+        let lookups = |bytes: &[u8]| cmap_lookups(raw_cmap(bytes), &mut u64::MAX.clone()).unwrap();
+        // 256 codes for each high byte, as in a real double-byte font.
+        let ordinary = font("Kuva Format 2", cmap(1, format2(|_| 256)));
+        assert_eq!(visited(&ordinary), 1 + 255 * 256);
+        assert_eq!(lookups(&ordinary), visited(&ordinary));
+        // Each high byte claims every code up to 0xFFFF: 8,355,841 in all.
+        let widest = font("Kuva Format 2", cmap(1, format2(|h| 0xFFFF - (h << 8) + 1)));
+        assert_eq!(visited(&widest), 8_355_841);
+        assert_eq!(lookups(&widest), 8_355_841);
+        // ttf-parser stops at the first code past 0xFFFF; the count is still
+        // an upper bound.
+        let past = font("Kuva Format 2", cmap(1, format2(|_| 0xFFFF)));
+        assert!(lookups(&past) >= visited(&past));
+    }
+
+    /// Finding 01EELMLX: encoding records at different offsets into one long
+    /// group array each scanned it to the end, with no limit on the work.
+    #[test]
+    fn overlapping_cmap_subtables_are_charged_to_the_step_budget() {
+        use crate::render::text_metrics::test_font::{cmap_overlapping, font};
+        let bytes = font("Kuva Cmap Overlap", cmap_overlapping(1_000, 2_000));
+        let table = raw_cmap(&bytes);
+        let mut steps = u64::MAX;
+        assert_eq!(cmap_lookups(table, &mut steps), Ok(0));
+        // One per record, and record r reads groups until the table ends:
+        // 2,000 - r steps.
+        let spent = u64::MAX - steps;
+        assert_eq!(spent, 1_000 + (0..1_000).map(|r| 2_000 - r).sum::<u64>());
+        let mut steps = spent - 1;
+        let err = cmap_lookups(table, &mut steps).unwrap_err();
+        assert!(err.contains("steps to check"), "{err}");
+    }
+
+    /// Records that point at subtables which take no steps to count (format
+    /// 0 here) still take one each, and the count stops once it is over the
+    /// limit.
+    #[test]
+    fn the_cmap_count_stops_once_over_the_limit() {
+        use crate::render::text_metrics::test_font::{cmap, font, format12};
+        let wide = font(
+            "Kuva Cmap Wide",
+            cmap(5_000, format12(&[(0, 0x1F_FFFF, 1)])),
+        );
+        let mut steps = u64::MAX;
+        assert!(cmap_lookups(raw_cmap(&wide), &mut steps).unwrap() > MAX_CMAP_LOOKUPS);
+        // 2^21 codes per record: over 2^22 at the third record.
+        assert_eq!(u64::MAX - steps, 3 + 1);
+    }
+
+    /// Finding 01EELMLX: the faces of a collection that share a `cmap` check
+    /// it once, from the file's one budget.
+    #[test]
+    fn faces_sharing_a_cmap_check_it_once() {
+        use crate::render::text_metrics::test_font::{
+            cmap_overlapping, collection_sharing_tables, font,
+        };
+        let file =
+            collection_sharing_tables(&font("Kuva Cmap Shared", cmap_overlapping(100, 200)), 3);
+        let mut check = OutlineCheck::new().into_inner().unwrap();
+        let face = |i| ttf_parser::Face::parse(&file, i).unwrap();
+        tables_ok(&face(0), &file, &mut check).unwrap();
+        let once = MAX_GLYPH_CHECK_STEPS - check.steps;
+        assert!(once > 10_000, "{once}");
+        tables_ok(&face(1), &file, &mut check).unwrap();
+        tables_ok(&face(2), &file, &mut check).unwrap();
+        assert_eq!(MAX_GLYPH_CHECK_STEPS - check.steps, once);
+    }
+
+    /// Finding 01Tpht7j (the loader's other passes): fontdue reads `kern` in
+    /// full when it loads a face, and a format 3 subtable makes it build a
+    /// value for every pair of glyphs. kuva doesn't kern, so these are only
+    /// counted.
+    #[test]
+    fn kern_tables_are_counted_the_way_fontdue_reads_them() {
+        use crate::render::text_metrics::test_font::{kern_table, kern_zero_length};
+        let pairs = |t: Vec<u8>| kern_pairs(&t, &mut u64::MAX.clone());
+        assert_eq!(pairs(kern_table(0, 500)), Ok(500));
+        assert_eq!(pairs(kern_table(3, 2_048)), Ok(2_048 * 2_048));
+        assert_eq!(pairs(kern_table(3, 2_049)), Ok(2_049 * 2_049));
+        const { assert!(2_048 * 2_048 <= MAX_KERN_PAIRS && 2_049 * 2_049 > MAX_KERN_PAIRS) };
+        // A vertical subtable is skipped by its header only, as fontdue does.
+        let mut vertical = kern_table(3, 4_000);
+        vertical[9] = 0;
+        assert_eq!(pairs(vertical), Ok(0));
+        // A subtable of length 0 is read again for every subtable claimed.
+        let mut steps = 1_000;
+        let err = kern_pairs(&kern_zero_length(u32::MAX), &mut steps).unwrap_err();
+        assert!(err.contains("steps to check"), "{err}");
+        assert_eq!(kern_pairs(&kern_zero_length(999), &mut 1_000), Ok(0));
+    }
+
+    /// A face whose `kern` table is over the limit is refused by the checks
+    /// `Face::bytes` runs.
+    #[test]
+    fn a_face_over_the_kern_limit_is_refused() {
+        use crate::render::text_metrics::test_font::{cmap, font_spec, format12, kern_table, Spec};
+        let checked = |glyphs: u16| {
+            let bytes = font_spec(
+                "Kuva Kern",
+                cmap(1, format12(&[(0x41, 0x41, 1)])),
+                &Spec {
+                    extra_tables: vec![(*b"kern", kern_table(3, glyphs))],
+                    ..Spec::default()
+                },
+            );
+            let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
+            let mut check = OutlineCheck::new().into_inner().unwrap();
+            tables_ok(&face, &bytes, &mut check)
+        };
+        assert!(checked(2_048).is_ok());
+        let err = checked(2_049).unwrap_err();
+        assert!(err.contains("kern table with more than 4194304"), "{err}");
+    }
+
+    /// The bundled faces and DejaVu Serif pass every table check: real kern
+    /// tables and cmaps are far under the limits.
+    #[cfg(feature = "png")]
+    #[test]
+    fn real_fonts_pass_the_table_checks() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fonts");
+        let serif = std::fs::read(dir.join("DejaVuSerif.ttf")).unwrap();
+        for bytes in [
+            crate::fonts::dejavu_sans(),
+            crate::fonts::dejavu_sans_bold(),
+            crate::fonts::dejavu_sans_mono(),
+            &serif[..],
+        ] {
+            let face = ttf_parser::Face::parse(bytes, 0).unwrap();
+            let mut check = OutlineCheck::new().into_inner().unwrap();
+            tables_ok(&face, bytes, &mut check).unwrap();
+            if let Some(kern) = face.raw_face().table(ttf_parser::Tag::from_bytes(b"kern")) {
+                let n = kern_pairs(kern, &mut u64::MAX.clone()).unwrap();
+                assert!(n < MAX_KERN_PAIRS / 100, "{n}");
+            }
+        }
     }
 
     /// A CFF face whose glyph 1 calls a nine-level chain of global
@@ -2037,14 +2468,15 @@ mod tests {
             .map(|i| ttf_parser::Face::parse(&file, i).unwrap())
             .collect();
         let mut check = OutlineCheck::new().into_inner().unwrap();
-        outlines_ok(&faces[0], &file, &mut check).unwrap();
+        tables_ok(&faces[0], &file, &mut check).unwrap();
         let once = MAX_GLYPH_CHECK_STEPS - check.steps;
         assert!(once > 1000, "{once}");
         for face in &faces[1..] {
-            outlines_ok(face, &file, &mut check).unwrap();
+            tables_ok(face, &file, &mut check).unwrap();
         }
         assert_eq!(MAX_GLYPH_CHECK_STEPS - check.steps, once);
-        assert_eq!(check.done.len(), 1);
+        // The CFF and cmap tables.
+        assert_eq!(check.done.len(), 2);
     }
 
     /// CFF2 (variable OpenType outlines) isn't checked yet, so it is refused.
@@ -2061,7 +2493,7 @@ mod tests {
         );
         let face = ttf_parser::Face::parse(&font, 0).unwrap();
         let mut check = OutlineCheck::new().into_inner().unwrap();
-        let err = outlines_ok(&face, &font, &mut check).unwrap_err();
+        let err = tables_ok(&face, &font, &mut check).unwrap_err();
         assert!(err.contains("CFF2"), "{err}");
     }
 

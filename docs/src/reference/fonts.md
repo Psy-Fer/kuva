@@ -163,8 +163,24 @@ can check `FontInfo::restricted_embedding`.
 - **A font's `cmap` may claim at most 4,194,304 codepoint lookups** (`kuva::fonts::MAX_CMAP_LOOKUPS`).
   PNG output loads a face with fontdue, which visits every codepoint each subtable claims,
   through every encoding record, and a lookup in a format 13 subtable counts once per group. A
-  pan-Unicode font needs a few hundred thousand; one range can claim all 2^32 codes. A face over
-  the limit draws as DejaVu Sans in every backend, with a warning.
+  format 2 subtable (old double-byte encodings) is counted from each subheader's entry count.
+  A pan-Unicode font needs a few hundred thousand; one range can claim all 2^32 codes. A face
+  over the limit draws as DejaVu Sans in every backend, with a warning.
+- **A TrueType glyph may expand to at most 65,536 outline points, and all the glyphs of a face
+  to at most 16,777,216** (`kuva::fonts::MAX_GLYPH_POINTS`, `MAX_FACE_POINTS`). Points are
+  counted as each simple glyph declares them, once for every use through composite glyphs,
+  and once for every glyph number even when `loca` gives several the same data. PNG output
+  outlines every glyph the `cmap` maps when it loads a face and keeps the outlines, about 40
+  bytes per point, so this limits that time and memory. DejaVu Sans has about 200,000 points;
+  the largest TrueType CJK font tested (AR PL UMing, 27,000 glyphs) has 6.6 million and takes
+  about 270 MB. A larger TrueType font could pass every other check and still be refused. A
+  face over either limit draws as DejaVu Sans, with a warning.
+- **A `kern` table may give at most 4,194,304 kerning pairs** (`kuva::fonts::MAX_KERN_PAIRS`).
+  kuva doesn't kern, but fontdue reads the table when PNG output loads a face. A format 3
+  subtable (used by some old Apple fonts) gives a value to every pair of glyphs, so this
+  allows at most 2,048 glyphs in one. A face over the limit draws as DejaVu Sans, with a
+  warning. fontdue's pass that adds glyphs reachable through GSUB substitutions is turned off,
+  since kuva draws only glyphs the `cmap` maps.
 - **Collections (TTC/OTC) may hold at most 1,024 faces**, each listed once, and a family name
   may be at most 256 characters (`kuva::fonts::MAX_COLLECTION_FACES`, `MAX_FAMILY_NAME_CHARS`).
   A collection over the limit, or listing one face twice, fails to register with an error; a
@@ -189,14 +205,16 @@ can check `FontInfo::restricted_embedding`.
   directory isn't sorted by tag, or lists a table twice, draws as DejaVu Sans, with a warning:
   the parsers look tables up in different ways and could pick different `glyf` tables. The
   OpenType spec requires a sorted directory, and real fonts have one.
-- **A glyph may have at most 1,024 component records, and the outline checks at most
+- **A glyph may have at most 1,024 component records, and the table checks at most
   67,108,864 steps per font file** (`kuva::fonts::MAX_GLYPH_CHECK_STEPS`): one per glyph and
   one per component record for TrueType outlines, one per charstring operand, operator and
-  subroutine call for CFF outlines, counted over all faces of a collection. A large TrueType
-  font takes a few hundred thousand; the Noto CJK collections (65,535 CFF glyphs) take 15 to 33
+  subroutine call for CFF outlines, one per encoding record, segment and group for `cmap`, and
+  one per subtable for `kern`, counted over all faces of a collection. A large TrueType font
+  takes a few hundred thousand; the Noto CJK collections (65,535 CFF glyphs) take 15 to 33
   million. Faces of a collection that share a table check it once. The limits stop a `loca`
-  table that points many glyphs at the same long run of component records, or many glyphs
-  that are each slow to draw, from making the check slow. A face over either limit draws as
+  table that points many glyphs at the same long run of component records, `cmap` records
+  that point into the same long run of groups, or many glyphs that are each slow to draw,
+  from making the check slow. A face over either limit draws as
   DejaVu Sans, with a warning, and so do the faces of a collection checked after the file's
   budget ran out.
 - **CFF outlines are checked by running every glyph.** OpenType fonts with CFF outlines

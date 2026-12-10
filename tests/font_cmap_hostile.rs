@@ -9,7 +9,7 @@
 mod font_builder;
 mod hostile;
 
-use font_builder::{cmap, font, format12, format13};
+use font_builder::{cmap, cmap_overlapping, font, format12, format13, format2};
 
 use kuva::fonts;
 use kuva::plot::BarPlot;
@@ -72,4 +72,24 @@ fn many_records_for_a_format13_subtable_with_many_groups() {
         .collect();
     let bytes = font("Kuva Hostile Format 13", cmap(20_000, format13(&groups)));
     register_and_measure("Kuva Hostile Format 13", bytes);
+}
+
+/// Finding 01KgN9BU: a format 2 subtable was counted as 65,792 codes without
+/// reading its subheaders' entry counts. This one makes ttf-parser visit
+/// 8,355,841 codes, through each of 63 records: about 5 x 10^8 lookups when
+/// the PNG backend loaded the face.
+#[test]
+fn format2_entry_counts_over_the_spec() {
+    let widest = format2(|h| 0xFFFF - (h << 8) + 1);
+    let bytes = font("Kuva Hostile Format 2", cmap(63, widest));
+    register_and_measure("Kuva Hostile Format 2", bytes);
+}
+
+/// Finding 01EELMLX: 60,000 encoding records at different offsets into one
+/// run of 400,000 groups (4.8 MB). Each record's subtable was read to the
+/// end of the table: about 2 x 10^10 group reads, with no limit.
+#[test]
+fn many_records_into_one_long_group_array() {
+    let bytes = font("Kuva Hostile Overlap", cmap_overlapping(60_000, 400_000));
+    register_and_measure("Kuva Hostile Overlap", bytes);
 }

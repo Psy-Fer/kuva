@@ -54,6 +54,9 @@ pub struct Spec {
     /// When set, adds `glyf` and `loca` tables in which glyph 1 is a square
     /// of this many font units (glyph 0 stays empty).
     pub square: Option<i16>,
+    /// Points the square glyph declares (at least 4). Points after the four
+    /// corners repeat the last corner, with no coordinate bytes.
+    pub square_points: u16,
     /// With `square`: composite glyphs numbered from 2, each listing the glyphs
     /// it is built from. `advances` must have an entry for each.
     pub composites: Vec<Vec<u16>>,
@@ -78,6 +81,7 @@ impl Default for Spec {
             advances: vec![500, 500],
             name_padding: 0,
             square: None,
+            square_points: 4,
             composites: Vec::new(),
             component_record: xy_offset_record,
             extra_family_records: 0,
@@ -181,6 +185,13 @@ pub fn table_offset(font: &[u8], tag: &[u8; 4]) -> usize {
 /// (its range runs backwards). The glyph ranges overlap, which the OpenType
 /// spec forbids but parsers accept.
 pub fn overlap_glyph_2(font: &[u8]) -> Vec<u8> {
+    overlap_glyph(font, 2)
+}
+
+/// `font` (from [`font_spec`], short `loca`) with every glyph from `g` up
+/// whose number has the same parity as `g` pointing at glyph `g`'s data, and
+/// the others empty, as in [`overlap_glyph_2`].
+pub fn overlap_glyph(font: &[u8], g: usize) -> Vec<u8> {
     let loca = table_offset(font, b"loca");
     let n = usize::from(u16::from_be_bytes(
         font[table_offset(font, b"maxp") + 4..][..2]
@@ -189,9 +200,9 @@ pub fn overlap_glyph_2(font: &[u8]) -> Vec<u8> {
     ));
     let entry = |out: &[u8], i: usize| [out[loca + 2 * i], out[loca + 2 * i + 1]];
     let mut out = font.to_vec();
-    let (start, end) = (entry(&out, 2), entry(&out, 3));
-    for i in 4..=n {
-        let v = if i % 2 == 0 { start } else { end };
+    let (start, end) = (entry(&out, g), entry(&out, g + 1));
+    for i in g + 2..=n {
+        let v = if i % 2 == g % 2 { start } else { end };
         out[loca + 2 * i..loca + 2 * i + 2].copy_from_slice(&v);
     }
     out
@@ -417,17 +428,21 @@ pub fn font_spec(family: &str, cmap: Vec<u8>, spec: &Spec) -> Vec<u8> {
         for v in [0, 0, side, side] {
             glyph.extend(v.to_be_bytes()); // bounding box
         }
-        glyph.extend(be16(3)); // last point of the contour
+        let points = spec.square_points.max(4);
+        glyph.extend(be16(points - 1)); // last point of the contour
         glyph.extend(be16(0)); // no instructions
         glyph.extend([0x01; 4]); // on curve, 16-bit coordinates
+                                 // On curve, x and y the same as the point before.
+        glyph.extend(std::iter::repeat_n(0x31, usize::from(points - 4)));
         for v in [0, side, 0, -side] {
             glyph.extend(v.to_be_bytes()); // x deltas
         }
         for v in [0, 0, side, 0] {
             glyph.extend(v.to_be_bytes()); // y deltas
         }
-        // Short loca: offsets / 2, glyph 0 empty, glyph 1 the square, then
-        // the composites, the rest empty after them.
+        glyph.resize(glyph.len().div_ceil(2) * 2, 0); // short loca needs even offsets
+                                                      // Short loca: offsets / 2, glyph 0 empty, glyph 1 the square, then
+                                                      // the composites, the rest empty after them.
         let mut loca = Vec::new();
         loca.extend(be16(0));
         loca.extend(be16(0));
@@ -504,6 +519,101 @@ pub fn format12(groups: &[(u32, u32, u32)]) -> Vec<u8> {
 pub fn format13(groups: &[(u32, u32, u32)]) -> Vec<u8> {
     let mut t = format12(groups);
     t[..2].copy_from_slice(&be16(13));
+    t
+}
+
+/// A format-2 (high-byte mapping) subtable in which high byte 0 uses
+/// subheader 0 and each high byte `h` from 1 uses its own subheader with
+/// `entry_count(h)` codes from low byte 0. Every glyph index is 1.
+pub fn format2(entry_count: impl Fn(u16) -> u16) -> Vec<u8> {
+    let mut t = Vec::new();
+    t.extend(be16(2));
+    t.extend(be16(0)); // length (not read)
+    t.extend(be16(0)); // language
+    for h in 0..256u16 {
+        t.extend(be16(h * 8)); // subheader index * 8
+    }
+    // Subheader h's idRangeOffset points at a shared glyph array after the
+    // subheaders: (256 - h) * 8 - 2 bytes from its own idRangeOffset field.
+    for h in 0..256u16 {
+        t.extend(be16(0)); // first code
+        t.extend(be16(if h == 0 { 256 } else { entry_count(h) }));
+        t.extend(be16(0)); // id delta
+        t.extend(be16((256 - h) * 8 - 6));
+    }
+    let longest = (0..256u16)
+        .map(|h| if h == 0 { 256 } else { entry_count(h) })
+        .max()
+        .unwrap_or(0);
+    for _ in 0..longest {
+        t.extend(be16(1));
+    }
+    t
+}
+
+/// A cmap whose `records` encoding records point at different 12-byte
+/// steps of one long run of `groups` groups. Each group reads as a format-12
+/// header that claims 0xC_0000 groups, so a scan from any record walks to
+/// the end of the table. No group claims a code, read from where it starts
+/// or 4 bytes on (where a scan from a record reads it): each ends before it
+/// starts.
+pub fn cmap_overlapping(records: u16, groups: u32) -> Vec<u8> {
+    let mut t = Vec::new();
+    t.extend(be16(0));
+    t.extend(be16(records));
+    let base = 4 + 8 * u32::from(records);
+    for r in 0..u32::from(records) {
+        t.extend(be16(3));
+        t.extend(be16(10));
+        t.extend(be32(base + 12 * r));
+    }
+    for _ in 0..groups {
+        t.extend(be32(0x000C_0000)); // start: reads as format 12
+        t.extend(be32(1)); // end, before start
+        t.extend(be32(0)); // glyph, before 1
+    }
+    t
+}
+
+/// A version 0 `kern` table with one horizontal subtable of `format` (0 or
+/// 3) for `count` pairs (format 0) or glyphs (format 3, every pair of which
+/// gets a value). The pair and class data is all zeros.
+pub fn kern_table(format: u8, count: u16) -> Vec<u8> {
+    let body: Vec<u8> = if format == 0 {
+        let mut b = Vec::new();
+        b.extend(be16(count));
+        b.extend([0; 6]);
+        b.resize(b.len() + 6 * usize::from(count), 0);
+        b
+    } else {
+        let mut b = Vec::new();
+        b.extend(be16(count)); // glyph count
+        b.extend([1, 1, 1, 0]); // values, left classes, right classes, flags
+        b.extend([0; 2]); // one kerning value
+        b.resize(b.len() + 2 * usize::from(count) + 1, 0); // classes, one index
+        b
+    };
+    let mut t = Vec::new();
+    t.extend(be16(0)); // version
+    t.extend(be16(1)); // subtables
+    t.extend(be16(0)); // subtable version
+    t.extend(be16(u16::try_from(6 + body.len()).unwrap_or(u16::MAX)));
+    t.extend([format, 1]); // format, coverage: horizontal
+    t.extend(body);
+    t
+}
+
+/// A version 1 (AAT) `kern` table claiming `subtables` subtables, with one
+/// of length 0 in an unsupported format: a reader that moves past each
+/// subtable by its length reads that one again and again.
+pub fn kern_zero_length(subtables: u32) -> Vec<u8> {
+    let mut t = Vec::new();
+    t.extend(be16(1));
+    t.extend(be16(0));
+    t.extend(be32(subtables));
+    t.extend(be32(0)); // length
+    t.extend([0, 2]); // coverage, format 2 (not read by fontdue)
+    t.extend(be16(0)); // tuple index
     t
 }
 

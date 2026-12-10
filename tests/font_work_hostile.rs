@@ -1,12 +1,15 @@
-//! Fonts that are small but make outlining or name decoding take forever
-//! (Claude Security findings 018AZmvj, 013Nc8U7 and 01WEaUST).
+//! Fonts that are small but make outlining, loading or name decoding take
+//! forever (Claude Security findings 018AZmvj, 013Nc8U7, 01WEaUST and
+//! 01Tpht7j).
 #![cfg(all(feature = "custom_fonts", feature = "png", feature = "pdf"))]
 
 #[path = "../src/render/text_metrics/test_font.rs"]
 mod font_builder;
 mod hostile;
 
-use font_builder::{cmap, collection, font_spec, format12, Spec};
+use font_builder::{
+    cmap, collection, font_spec, format12, kern_table, kern_zero_length, overlap_glyph, Spec,
+};
 use kuva::backend::pdf::PdfBackend;
 use kuva::backend::raster::RasterBackend;
 use kuva::backend::svg::SvgBackend;
@@ -111,4 +114,97 @@ fn name_records_over_the_byte_budget_are_refused() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// Register `bytes` (family `family`), then render a chart in that family to
+/// SVG, PNG and PDF on a bounded thread. The PNG backend loads the whole face
+/// with fontdue; the PDF backend outlines the glyphs it draws.
+fn renders_in_every_backend(family: &'static str, bytes: Vec<u8>) {
+    fonts::register_font_bytes(bytes).unwrap();
+    let pdf_ok = hostile::bounded(64 << 20, move || {
+        let plots = vec![Plot::Bar(BarPlot::new().with_bar("Hx", 3.0))];
+        let layout = Layout::auto_from_plots(&plots)
+            .with_title("Hxxx")
+            .with_font_family(family);
+        let scene = render_multiple(plots, layout);
+        assert!(SvgBackend::new().render_scene(&scene).contains("Hxxx"));
+        let png = RasterBackend::new().render_scene(&scene).unwrap();
+        assert!(png.starts_with(b"\x89PNG"));
+        PdfBackend::new()
+            .render_scene(&scene)
+            .unwrap()
+            .starts_with(b"%PDF")
+    });
+    assert!(pdf_ok);
+}
+
+/// Finding 01Tpht7j: the glyph check counted 1,001 outlines for a composite
+/// of 1,000 copies of a 65,535-point glyph, which is 65 million points:
+/// gigabytes once fontdue has outlined it.
+#[test]
+fn a_composite_of_a_huge_simple_glyph_does_not_exhaust_memory() {
+    let family = "Kuva Huge Composite";
+    let bytes = font_spec(
+        family,
+        ascii_to(2),
+        &Spec {
+            advances: vec![600; 3],
+            square: Some(700),
+            square_points: u16::MAX,
+            composites: vec![vec![1; 1_000]],
+            ..Spec::default()
+        },
+    );
+    renders_in_every_backend(family, bytes);
+}
+
+/// Finding 01Tpht7j: `loca` points 1,000 glyph ids at one 65,535-point glyph
+/// and the cmap maps a code to each, so fontdue outlines it 1,000 times.
+#[test]
+fn glyph_ids_sharing_a_huge_glyph_do_not_exhaust_memory() {
+    let family = "Kuva Huge Aliases";
+    let font = font_spec(
+        family,
+        cmap(1, format12(&[(0x20, 0x20 + 1_999, 1)])),
+        &Spec {
+            advances: vec![600; 2_001],
+            square: Some(700),
+            square_points: u16::MAX,
+            ..Spec::default()
+        },
+    );
+    renders_in_every_backend(family, overlap_glyph(&font, 1));
+}
+
+/// fontdue reads `kern` when it loads a face, though kuva doesn't kern. A
+/// format 3 subtable for 65,535 glyphs makes it build a value for each of
+/// 4.3 billion glyph pairs.
+#[test]
+fn a_kern_table_for_every_glyph_pair_does_not_hang_png() {
+    let family = "Kuva Kern Pairs";
+    let bytes = font_spec(
+        family,
+        ascii_to(1),
+        &Spec {
+            extra_tables: vec![(*b"kern", kern_table(3, u16::MAX))],
+            ..Spec::default()
+        },
+    );
+    renders_in_every_backend(family, bytes);
+}
+
+/// A version 1 `kern` table whose first subtable has length 0: fontdue reads
+/// it again for each of the 4.3 billion subtables the header claims.
+#[test]
+fn a_kern_subtable_of_length_zero_does_not_hang_png() {
+    let family = "Kuva Kern Loop";
+    let bytes = font_spec(
+        family,
+        ascii_to(1),
+        &Spec {
+            extra_tables: vec![(*b"kern", kern_zero_length(u32::MAX))],
+            ..Spec::default()
+        },
+    );
+    renders_in_every_backend(family, bytes);
 }
