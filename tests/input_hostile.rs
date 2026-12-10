@@ -55,6 +55,42 @@ fn smooth_ecdf_with_too_few_samples_draws_the_step_curve() {
 }
 
 #[test]
+fn smooth_ecdf_with_a_spread_that_is_not_finite_renders() {
+    // Each of these made the automatic bandwidth NaN or infinite, the KDE
+    // returned no points, and the smooth branch indexed an empty buffer.
+    let cases: Vec<(&str, Vec<f64>)> = vec![
+        ("NaN with repeated values", vec![1.0, 1.0, 1.0, f64::NAN]),
+        ("NaN with two values", vec![f64::NAN, 2.0]),
+        (
+            "infinity with repeated values",
+            vec![3.0, 3.0, 3.0, f64::INFINITY],
+        ),
+        ("finite outlier", vec![0.0, 0.0, 0.0, 0.0, 0.0, 1e300]),
+    ];
+    for (name, data) in cases {
+        let out = bounded(64 << 20, move || {
+            svg(Plot::Ecdf(
+                EcdfPlot::new().with_data("a", data).with_smooth(),
+            ))
+        });
+        assert!(out.contains("<svg"), "{name}");
+    }
+}
+
+#[test]
+fn automatic_bandwidth_is_always_finite_and_positive() {
+    for data in [
+        vec![1.0, 1.0, 1.0, f64::NAN],
+        vec![3.0, 3.0, f64::INFINITY],
+        vec![0.0, 0.0, 0.0, 1e300],
+        vec![-1e300, 1e300],
+    ] {
+        let h = kuva::silverman_bandwidth(&data);
+        assert!(h.is_finite() && h > 0.0, "{data:?} gave {h}");
+    }
+}
+
+#[test]
 fn legend_plot_with_zero_columns_or_entries_renders() {
     let lp = || {
         let mut lp = LegendPlot::new();

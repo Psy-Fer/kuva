@@ -911,6 +911,10 @@ pub fn percentile(sorted: &[f64], p: f64) -> f64 {
 
 /// Silverman's rule of thumb for automatic KDE bandwidth selection.
 /// h = 0.9 * A * n^(-1/5), where A = min(σ, IQR/1.34)
+///
+/// Always finite and above zero. Fewer than two values, identical values,
+/// and data whose spread is not finite (NaN or infinite values with a zero
+/// IQR, or finite values so far apart that the variance overflows) give 1.0.
 pub fn silverman_bandwidth(values: &[f64]) -> f64 {
     let n = values.len();
     if n < 2 {
@@ -929,11 +933,13 @@ pub fn silverman_bandwidth(values: &[f64]) -> f64 {
     } else {
         std_dev
     };
-    if a == 0.0 {
-        return 1.0;
-    } // degenerate: all identical values
-
-    0.9 * a * (n as f64).powf(-0.2)
+    let h = 0.9 * a * (n as f64).powf(-0.2);
+    if h.is_finite() && h > 0.0 {
+        h
+    } else {
+        // all identical values, or a spread that isn't finite
+        1.0
+    }
 }
 
 /// A caller-given KDE bandwidth, or `None` when it is not finite and above

@@ -5,7 +5,7 @@ use kuva::render::layout::Layout;
 use kuva::render::plots::Plot;
 use kuva::render::render::render_multiple;
 
-use crate::data::{ColSpec, DataTable, InputArgs};
+use crate::data::{check_pivot_cells, ColSpec, DataTable, InputArgs};
 use crate::layout_args::{apply_axis_args, apply_base_args, AxisArgs, BaseArgs};
 use crate::output::write_output;
 
@@ -131,18 +131,28 @@ pub fn run(args: BumpArgs) -> Result<(), String> {
     }
 
     // ── Collect ordered time labels (preserving first-seen order) ─────────────
+    use std::collections::{BTreeMap, HashMap};
     let mut time_order: Vec<String> = Vec::new();
+    let mut time_index: HashMap<&str, usize> = HashMap::new();
     for t in &time_vals {
-        if !time_order.contains(t) {
+        time_index.entry(t.as_str()).or_insert_with(|| {
             time_order.push(t.clone());
-        }
+            time_order.len() - 1
+        });
     }
+    let n_time = time_order.len();
 
     // ── Group rows by series name ─────────────────────────────────────────────
-    // Each series gets a vec of Option<f64> in time_order position.
-    use std::collections::BTreeMap;
+    // Each series gets a vec of Option<f64> in time_order position, so check
+    // the series x time grid before allocating it.
+    let n_series = {
+        let mut names: Vec<&str> = series_vals.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        names.dedup();
+        names.len()
+    };
+    check_pivot_cells("bump", n_series, "series", n_time, "time points")?;
     let mut series_map: BTreeMap<String, Vec<Option<f64>>> = BTreeMap::new();
-    let n_time = time_order.len();
 
     for ((series_name, time_label), val) in series_vals
         .iter()
@@ -152,7 +162,7 @@ pub fn run(args: BumpArgs) -> Result<(), String> {
         let entry = series_map
             .entry(series_name.clone())
             .or_insert_with(|| vec![None; n_time]);
-        if let Some(pos) = time_order.iter().position(|t| t == time_label) {
+        if let Some(&pos) = time_index.get(time_label.as_str()) {
             entry[pos] = Some(*val);
         }
     }

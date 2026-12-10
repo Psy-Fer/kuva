@@ -2,6 +2,10 @@ use crate::plot::colormap::ColorMap;
 use crate::plot::legend::ColorBarInfo;
 use std::sync::Arc;
 
+/// The most `calendar.period_skipped` warnings that name a rejected period.
+/// Rendering reports the rest with one more warning that counts them.
+pub const MAX_PERIOD_WARNINGS: usize = 10;
+
 /// Aggregation function for multiple values on the same day.
 #[derive(Debug, Clone, Default)]
 pub enum CalendarAgg {
@@ -369,14 +373,31 @@ impl CalendarPlot {
             .try_for_each(|p| resolve_period(p).map(|_| ()))
     }
 
-    /// Why each explicit period that rendering leaves out was rejected.
+    /// Why the explicit periods that rendering leaves out were rejected: one
+    /// message for each of the first [`MAX_PERIOD_WARNINGS`], then one that
+    /// counts the rest, so a long list of bad periods gives a short report.
     pub(crate) fn skipped_periods(&self) -> Vec<String> {
-        self.periods
+        let mut msgs = Vec::new();
+        let mut more = 0usize;
+        for e in self
+            .periods
             .iter()
             .flatten()
             .filter_map(|p| resolve_period(p).err())
-            .map(|e| format!("{e}; the period is not drawn"))
-            .collect()
+        {
+            if msgs.len() < MAX_PERIOD_WARNINGS {
+                msgs.push(format!("{e}; the period is not drawn"));
+            } else {
+                more += 1;
+            }
+        }
+        if more > 0 {
+            let s = if more == 1 { "" } else { "s" };
+            msgs.push(format!(
+                "{more} more period{s} with a bad date or a reversed range are not drawn"
+            ));
+        }
+        msgs
     }
 
     /// Detect calendar years present in data (sorted).

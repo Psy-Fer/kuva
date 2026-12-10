@@ -5,7 +5,7 @@
 
 mod hostile;
 
-use kuva::plot::calendar::CalendarPlot;
+use kuva::plot::calendar::{CalendarPlot, MAX_PERIOD_WARNINGS};
 use kuva::render::render::{render_calendar, Scene};
 use kuva::render::{layout::Layout, plots::Plot};
 
@@ -152,4 +152,80 @@ fn render_warning_new_escapes_control_characters() {
     // Text without control characters is kept as given.
     let plain = "period 'Q1' (2024-01-01 to 2024-03-31)";
     assert_eq!(RenderWarning::new("x.y", plain).message, plain);
+}
+
+#[test]
+fn many_bad_periods_give_a_short_report() {
+    // Each rejected period used to add its own warning, and `Scene::warn`
+    // checks every earlier warning for a duplicate, so 200,000 periods took
+    // about 2 * 10^10 string comparisons.
+    let n = 200_000;
+    let periods: Vec<(String, String, String)> = (0..n)
+        .map(|i| {
+            (
+                format!("p{i}"),
+                "2024-02-30".to_string(),
+                "2024-03-01".to_string(),
+            )
+        })
+        .collect();
+    let plot = CalendarPlot::new()
+        .with_events(["2024-02-01"])
+        .with_periods(periods);
+    let scene = render(plot);
+    let msgs = skipped(&scene);
+    assert_eq!(msgs.len(), MAX_PERIOD_WARNINGS + 1, "{:?}", &msgs[..3]);
+    assert!(msgs[0].contains("'p0'"), "{}", msgs[0]);
+    assert!(msgs[MAX_PERIOD_WARNINGS - 1].contains(&format!("'p{}'", MAX_PERIOD_WARNINGS - 1)));
+    let last = msgs[MAX_PERIOD_WARNINGS];
+    assert!(
+        last.starts_with(&format!("{} more periods ", n - MAX_PERIOD_WARNINGS)),
+        "{last}"
+    );
+}
+
+#[test]
+fn one_period_past_the_limit_is_counted() {
+    let periods: Vec<(String, String, String)> = (0..=MAX_PERIOD_WARNINGS)
+        .map(|i| {
+            (
+                format!("p{i}"),
+                "2024-05-01".to_string(),
+                "2024-04-01".to_string(),
+            )
+        })
+        .collect();
+    let scene = render(
+        CalendarPlot::new()
+            .with_events(["2024-02-01"])
+            .with_periods(periods),
+    );
+    let msgs = skipped(&scene);
+    assert_eq!(msgs.len(), MAX_PERIOD_WARNINGS + 1);
+    assert!(
+        msgs[MAX_PERIOD_WARNINGS].starts_with("1 more period with"),
+        "{}",
+        msgs[MAX_PERIOD_WARNINGS]
+    );
+
+    // Exactly at the limit, every period is named and there is no count.
+    let periods: Vec<(String, String, String)> = (0..MAX_PERIOD_WARNINGS)
+        .map(|i| {
+            (
+                format!("p{i}"),
+                "2024-05-01".to_string(),
+                "2024-04-01".to_string(),
+            )
+        })
+        .collect();
+    let scene = render(
+        CalendarPlot::new()
+            .with_events(["2024-02-01"])
+            .with_periods(periods),
+    );
+    let msgs = skipped(&scene);
+    assert_eq!(msgs.len(), MAX_PERIOD_WARNINGS);
+    assert!(msgs
+        .iter()
+        .all(|m| m.contains("not drawn") && m.contains("'p")));
 }

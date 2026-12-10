@@ -217,7 +217,7 @@ let plot = TreemapPlot::new()
 
 ## Tooltips
 
-By default each cell emits an SVG `<title>` tooltip showing the breadcrumb path and value on hover. Disable with `.with_tooltips(false)`.
+By default each cell emits an SVG `<title>` tooltip showing the breadcrumb path and value on hover. A breadcrumb longer than 1,000 characters (`kuva::render::render::MAX_TREEMAP_PATH_CHARS`) keeps its last 999 characters after a leading `…`, so a long parent label is not repeated in full in every child's tooltip. Disable with `.with_tooltips(false)`.
 
 ```rust,no_run
 # use kuva::plot::treemap::{TreemapPlot, TreemapNode};

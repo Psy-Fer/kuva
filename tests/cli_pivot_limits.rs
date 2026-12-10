@@ -181,3 +181,67 @@ fn grouping_a_table_with_a_wide_header_does_not_copy_it_per_group() {
     assert!(!ok);
     assert!(err.contains("no column at index 1"), "{err}");
 }
+
+/// x/group/y rows: one group with `n` x values, then `n` groups of one row.
+/// Each group was laid out at every x of the first group: n x n points.
+fn one_long_group_many_short(n: usize) -> String {
+    let mut t = String::from("x\tgroup\ty\n");
+    for i in 0..n {
+        t.push_str(&format!("{i}\tbig\t{}\n", i % 7));
+    }
+    for i in 0..n {
+        t.push_str(&format!("{i}\tg{i}\t1\n"));
+    }
+    t
+}
+
+#[test]
+fn stacked_area_with_ragged_groups_renders() {
+    // 20,001 series over 20,000 x values was 4 x 10^8 points and gigabytes
+    // of path data; a short series is now drawn only over its own rows.
+    let (ok, out, err) = run(&["stacked-area"], one_long_group_many_short(20_000));
+    assert!(ok, "{err}");
+    assert!(out.contains("<svg"));
+    assert!(out.len() < 200 << 20, "{} bytes", out.len());
+}
+
+#[test]
+fn streamgraph_with_ragged_groups_is_refused() {
+    let (ok, out, err) = run(&["streamgraph"], one_long_group_many_short(20_000));
+    assert!(!ok, "succeeded");
+    assert!(out.is_empty());
+    assert!(
+        err.contains("20001 groups x 20000 x values = 400020000 cells"),
+        "{err}"
+    );
+    assert!(err.contains("over the 2000000 cell limit"), "{err}");
+
+    // Rectangular input still renders.
+    let mut t = String::from("x\tgroup\ty\n");
+    for g in 0..5 {
+        for i in 0..50 {
+            t.push_str(&format!("{i}\tg{g}\t{}\n", (i + g) % 9 + 1));
+        }
+    }
+    for cmd in ["streamgraph", "stacked-area"] {
+        let (ok, out, err) = run(&[cmd], t.clone());
+        assert!(ok, "{cmd}: {err}");
+        assert!(out.contains("<svg"), "{cmd}");
+    }
+}
+
+#[test]
+fn bump_pivot_is_limited() {
+    // Every line names a new series and a new time point: a 20,000 x 20,000
+    // grid, and the time labels were found with a scan per line.
+    assert_refused(&["bump"], distinct_triples());
+    let mut t = String::from("series\ttime\trank\n");
+    for s in 0..10 {
+        for time in 0..20 {
+            t.push_str(&format!("s{s}\tt{time}\t{}\n", (s + time) % 10 + 1));
+        }
+    }
+    let (ok, out, err) = run(&["bump"], t);
+    assert!(ok, "{err}");
+    assert!(out.contains("<svg"));
+}

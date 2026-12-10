@@ -245,6 +245,13 @@ impl BumpPlot {
         self.series.len() + self.raw_values.len()
     }
 
+    /// Number of rank or raw values given, missing ones included.
+    pub(crate) fn rank_value_count(&self) -> usize {
+        let ranked: usize = self.series.iter().map(|s| s.ranks.len()).sum();
+        let raw: usize = self.raw_values.iter().map(|(_, v, _)| v.len()).sum();
+        ranked.saturating_add(raw)
+    }
+
     /// Number of time points derived from labels and series data.
     pub(crate) fn n_time_points(&self) -> usize {
         let from_labels = self.x_labels.len();
@@ -259,27 +266,38 @@ impl BumpPlot {
     }
 
     /// Resolve all series into ranked form, computing ranks from raw values if needed.
+    /// Each raw series' ranks are as long as its values, and ranking takes
+    /// time in the number of values given (plus sorting each time point), so
+    /// one long series among many short ones is cheap.
     pub(crate) fn resolved_series(&self) -> Vec<BumpSeries> {
         if self.raw_values.is_empty() {
             return self.series.clone();
         }
 
-        let n_raw = self.raw_values.len();
         let n_time = self
             .raw_values
             .iter()
             .map(|(_, v, _)| v.len())
             .max()
             .unwrap_or(0);
-        let mut ranked: Vec<Vec<Option<f64>>> = vec![vec![None; n_time]; n_raw];
+        let mut ranked: Vec<Vec<Option<f64>>> = self
+            .raw_values
+            .iter()
+            .map(|(_, v, _)| vec![None; v.len()])
+            .collect();
 
-        #[allow(clippy::needless_range_loop)]
-        for t in 0..n_time {
-            // Collect (series_idx, value) for series present at this time point
-            let mut present: Vec<(usize, f64)> = (0..n_raw)
-                .filter_map(|s| self.raw_values[s].1.get(t).and_then(|v| *v).map(|v| (s, v)))
-                .collect();
+        // (series_idx, value) for the series present at each time point, in
+        // series order.
+        let mut by_time: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n_time];
+        for (s, (_, values, _)) in self.raw_values.iter().enumerate() {
+            for (t, v) in values.iter().enumerate() {
+                if let Some(v) = *v {
+                    by_time[t].push((s, v));
+                }
+            }
+        }
 
+        for (t, mut present) in by_time.into_iter().enumerate() {
             if present.is_empty() {
                 continue;
             }
@@ -303,12 +321,12 @@ impl BumpPlot {
                 {
                     j += 1;
                 }
+                // Mean of the ranks i+1..=j. Summed in order before, which is
+                // the same value for any rank that fits an f64 exactly.
+                let average = (i + 1 + j) as f64 / 2.0;
                 for k in i..j {
                     let rank = match self.tie_break {
-                        BumpTieBreak::Average => {
-                            let sum: f64 = ((i + 1)..=(j)).map(|r| r as f64).sum();
-                            sum / (j - i) as f64
-                        }
+                        BumpTieBreak::Average => average,
                         BumpTieBreak::Min => (i + 1) as f64,
                         BumpTieBreak::Max => j as f64,
                         BumpTieBreak::Stable => (k + 1) as f64,
@@ -326,7 +344,7 @@ impl BumpPlot {
             .enumerate()
             .map(|(s, (name, _, color))| BumpSeries {
                 name: name.clone(),
-                ranks: ranked[s].clone(),
+                ranks: std::mem::take(&mut ranked[s]),
                 color: color.clone(),
             })
             .collect();
@@ -334,5 +352,106 @@ impl BumpPlot {
         // Append any additional pre-ranked series
         result.extend(self.series.clone());
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ranking before it was made linear: a dense series x time grid,
+    /// with the average rank summed over the tie group.
+    #[allow(clippy::needless_range_loop)]
+    fn dense_ranks(bp: &BumpPlot) -> Vec<Vec<Option<f64>>> {
+        let n_raw = bp.raw_values.len();
+        let n_time = bp
+            .raw_values
+            .iter()
+            .map(|(_, v, _)| v.len())
+            .max()
+            .unwrap_or(0);
+        let mut ranked = vec![vec![None; n_time]; n_raw];
+        for t in 0..n_time {
+            let mut present: Vec<(usize, f64)> = (0..n_raw)
+                .filter_map(|s| bp.raw_values[s].1.get(t).and_then(|v| *v).map(|v| (s, v)))
+                .collect();
+            if bp.rank_ascending {
+                present.sort_by(|a, b| a.1.nan_cmp(&b.1));
+            } else {
+                present.sort_by(|a, b| b.1.nan_cmp(&a.1));
+            }
+            let n = present.len();
+            let mut i = 0;
+            while i < n {
+                let val = present[i].1;
+                let mut j = i + 1;
+                while j < n
+                    && (present[j].1 - val).abs() < f64::EPSILON * val.abs().max(1.0) * 1000.0
+                {
+                    j += 1;
+                }
+                for k in i..j {
+                    let rank = match bp.tie_break {
+                        BumpTieBreak::Average => {
+                            let sum: f64 = ((i + 1)..=(j)).map(|r| r as f64).sum();
+                            sum / (j - i) as f64
+                        }
+                        BumpTieBreak::Min => (i + 1) as f64,
+                        BumpTieBreak::Max => j as f64,
+                        BumpTieBreak::Stable => (k + 1) as f64,
+                    };
+                    ranked[present[k].0][t] = Some(rank);
+                }
+                i = j;
+            }
+        }
+        ranked
+    }
+
+    #[test]
+    fn ranks_match_the_dense_ranking() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % m
+        };
+        let modes = [
+            BumpTieBreak::Average,
+            BumpTieBreak::Min,
+            BumpTieBreak::Max,
+            BumpTieBreak::Stable,
+        ];
+        for case in 0..400 {
+            let mut bp = BumpPlot::new()
+                .with_tie_break(modes[case % 4].clone())
+                .with_rank_ascending(case % 3 == 0);
+            for s in 0..(1 + rnd(12)) {
+                let len = rnd(10) as usize;
+                let values: Vec<Option<f64>> = (0..len)
+                    .map(|_| match rnd(10) {
+                        0 => None,
+                        1 => Some(f64::NAN),
+                        _ => Some(rnd(4) as f64), // plenty of ties
+                    })
+                    .collect();
+                bp = bp.with_raw_series_opt(format!("s{s}"), values);
+            }
+            let dense = dense_ranks(&bp);
+            let resolved = bp.resolved_series();
+            for (s, row) in dense.iter().enumerate() {
+                let got = &resolved[s].ranks;
+                assert_eq!(got.len(), bp.raw_values[s].1.len());
+                for (t, want) in row.iter().enumerate() {
+                    let have = got.get(t).copied().flatten();
+                    assert_eq!(
+                        have.map(f64::to_bits),
+                        want.map(f64::to_bits),
+                        "case {case} series {s} time {t}"
+                    );
+                }
+            }
+        }
     }
 }

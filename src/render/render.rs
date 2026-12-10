@@ -11818,14 +11818,20 @@ fn add_ecdf(ep: &crate::plot::ecdf::EcdfPlot, computed: &ComputedLayout, scene: 
 
         // ── ECDF curve ────────────────────────────────────────────────────
         // The smooth curve needs at least two samples to integrate; with
-        // fewer, the step ECDF is drawn instead.
-        if ep.smooth && n >= 2 && ep.smooth_samples >= 2 {
+        // fewer, or when the KDE gives fewer than two points, the step ECDF
+        // is drawn instead.
+        let pdf: Vec<(f64, f64)> = if ep.smooth && n >= 2 && ep.smooth_samples >= 2 {
             // KDE-integrated smooth CDF
             let bw = silverman_bandwidth(&sorted);
             let norm = 1.0 / (n as f64 * bw * (2.0 * std::f64::consts::PI).sqrt());
-            let kde_pts = simple_kde(&sorted, bw, ep.smooth_samples);
-            let pdf: Vec<(f64, f64)> = kde_pts.into_iter().map(|(x, y)| (x, y * norm)).collect();
-
+            simple_kde(&sorted, bw, ep.smooth_samples)
+                .into_iter()
+                .map(|(x, y)| (x, y * norm))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if pdf.len() >= 2 {
             // Trapezoidal integration to get CDF
             let m = pdf.len();
             let mut cdf = vec![0.0f64; m];
@@ -14859,14 +14865,7 @@ fn add_stacked_area(sa: &StackedAreaPlot, scene: &mut Scene, computed: &Computed
 
     // Precompute per-column totals for normalisation
     let totals: Vec<f64> = if sa.normalized {
-        (0..n)
-            .map(|i| {
-                sa.series
-                    .iter()
-                    .map(|s| s.get(i).copied().unwrap_or(0.0))
-                    .sum::<f64>()
-            })
-            .collect()
+        sa.column_totals()
     } else {
         vec![1.0; n]
     };
@@ -14880,8 +14879,14 @@ fn add_stacked_area(sa: &StackedAreaPlot, scene: &mut Scene, computed: &Computed
         let series = &sa.series[k];
         let color = sa.resolve_color(k).to_string();
 
+        // A series counts as 0 past its end, where its upper edge equals the
+        // lower one, so its band is drawn up to the first point past its end
+        // (where it closes) and no further. Drawing it across all of `x` cost
+        // x.len() per series however short the series was.
+        let m = (series.len() + 1).min(n);
+
         // Compute upper edge for this series
-        let upper: Vec<f64> = (0..n)
+        let upper: Vec<f64> = (0..m)
             .map(|i| {
                 let raw = series.get(i).copied().unwrap_or(0.0);
                 let t = totals[i].max(f64::EPSILON);
@@ -14889,10 +14894,10 @@ fn add_stacked_area(sa: &StackedAreaPlot, scene: &mut Scene, computed: &Computed
             })
             .collect();
 
-        let mut path = String::with_capacity(n * 32);
+        let mut path = String::with_capacity(m * 32);
         {
             let mut rb = ryu::Buffer::new();
-            for (i, &x) in sa.x.iter().enumerate() {
+            for (i, &x) in sa.x[..m].iter().enumerate() {
                 let sx = computed.map_x(x);
                 let sy = computed.map_y(upper[i]);
                 path.push(if i == 0 { 'M' } else { 'L' });
@@ -14902,7 +14907,7 @@ fn add_stacked_area(sa: &StackedAreaPlot, scene: &mut Scene, computed: &Computed
                 path.push_str(rb.format(round2(sy)));
                 path.push(' ');
             }
-            for i in (0..n).rev() {
+            for i in (0..m).rev() {
                 let sx = computed.map_x(sa.x[i]);
                 let sy = computed.map_y(lower[i]);
                 path.push_str("L ");
@@ -14927,9 +14932,9 @@ fn add_stacked_area(sa: &StackedAreaPlot, scene: &mut Scene, computed: &Computed
         );
 
         if sa.show_strokes {
-            let mut stroke_path = String::with_capacity(n * 16);
+            let mut stroke_path = String::with_capacity(m * 16);
             let mut rb = ryu::Buffer::new();
-            for (i, &x) in sa.x.iter().enumerate() {
+            for (i, &x) in sa.x[..m].iter().enumerate() {
                 let sx = computed.map_x(x);
                 let sy = computed.map_y(upper[i]);
                 stroke_path.push(if i == 0 { 'M' } else { 'L' });
@@ -14954,8 +14959,9 @@ fn add_stacked_area(sa: &StackedAreaPlot, scene: &mut Scene, computed: &Computed
             })));
         }
 
-        // Advance lower to current upper for the next series
-        lower[..n].copy_from_slice(&upper[..n]);
+        // Advance lower to current upper for the next series (past `m` the
+        // two are equal)
+        lower[..m].copy_from_slice(&upper);
     }
 }
 
@@ -15099,6 +15105,19 @@ fn add_streamgraph(
     scene: &mut Scene,
     computed: &ComputedLayout,
 ) {
+    use crate::plot::streamgraph::MAX_STREAM_CELLS;
+    if sg.cell_count() > MAX_STREAM_CELLS {
+        scene.warn(
+            "streamgraph.too_many_cells",
+            format!(
+                "streamgraph has {} series x {} x values = {} cells, over the limit of {MAX_STREAM_CELLS}; it is not drawn",
+                sg.series.len(),
+                sg.x.len(),
+                sg.cell_count()
+            ),
+        );
+        return;
+    }
     let geom = match sg.compute_geometry() {
         Some(g) => g,
         None => return,
@@ -16198,26 +16217,37 @@ fn display_axes(sankey: &SankeyPlot, nodes_in_col: &[Vec<usize>]) -> Vec<Option<
         .collect()
 }
 
-/// Flow from each node in display column `col - 1` to each node in column
-/// `col`, summed in input order. `node_col[i]` is node `i`'s display column.
+/// For each display column `col`, the flow from each node in column
+/// `col - 1` to each node in `col`, summed in input order (index 0 is empty).
+/// `node_col[i]` is node `i`'s display column and `axes[col]` its alluvium
+/// axis. One pass over the links, or over each alluvium's steps, so the cost
+/// doesn't grow with columns times links on a long chain.
 fn left_pair_weights(
     sankey: &SankeyPlot,
     node_col: &[usize],
-    col: usize,
-    left_axis: Option<usize>,
-    right_axis: Option<usize>,
-) -> HashMap<(usize, usize), f64> {
-    let in_col = |node: usize, c: usize| node_col.get(node) == Some(&c);
-    let mut weights = HashMap::new();
+    axes: &[Option<usize>],
+) -> Vec<HashMap<(usize, usize), f64>> {
+    let ncols = axes.len();
+    let mut weights: Vec<HashMap<(usize, usize), f64>> = vec![HashMap::new(); ncols];
+    let col_of = |node: usize| node_col.get(node).copied().unwrap_or(usize::MAX);
     if !sankey.alluvia.is_empty() {
-        if let (Some(left_axis), Some(right_axis)) = (left_axis, right_axis) {
-            for alluvium in &sankey.alluvia {
-                if left_axis < alluvium.nodes.len() && right_axis < alluvium.nodes.len() {
-                    let src = alluvium.nodes[left_axis];
-                    let dst = alluvium.nodes[right_axis];
-                    if in_col(src, col - 1) && in_col(dst, col) {
-                        *weights.entry((src, dst)).or_insert(0.0) += alluvium.value;
-                    }
+        // Column pairs with both axes set, by the alluvium length they need,
+        // so each alluvium visits only the pairs it reaches.
+        let mut pairs: Vec<(usize, usize, usize)> = (1..ncols)
+            .filter_map(|col| match (axes[col - 1], axes[col]) {
+                (Some(l), Some(r)) => Some((col, l, r)),
+                _ => None,
+            })
+            .collect();
+        pairs.sort_by_key(|&(col, l, r)| (l.max(r), col));
+        for alluvium in &sankey.alluvia {
+            let len = alluvium.nodes.len();
+            let reach = pairs.partition_point(|&(_, l, r)| l.max(r) < len);
+            for &(col, l, r) in &pairs[..reach] {
+                let src = alluvium.nodes[l];
+                let dst = alluvium.nodes[r];
+                if col_of(src) == col - 1 && col_of(dst) == col {
+                    *weights[col].entry((src, dst)).or_insert(0.0) += alluvium.value;
                 }
             }
         }
@@ -16225,8 +16255,11 @@ fn left_pair_weights(
     }
 
     for link in &sankey.links {
-        if in_col(link.source, col - 1) && in_col(link.target, col) {
-            *weights.entry((link.source, link.target)).or_insert(0.0) += link.value;
+        let col = col_of(link.target);
+        if col >= 1 && col < ncols && col_of(link.source) == col - 1 {
+            *weights[col]
+                .entry((link.source, link.target))
+                .or_insert(0.0) += link.value;
         }
     }
     weights
@@ -16271,9 +16304,9 @@ fn resolve_left_colors(
             }
         }
     }
+    let mut all_weights = left_pair_weights(sankey, &node_col, &axes);
     for col_idx in 1..nodes_in_col.len() {
-        let pair_weights =
-            left_pair_weights(sankey, &node_col, col_idx, axes[col_idx - 1], axes[col_idx]);
+        let pair_weights = std::mem::take(&mut all_weights[col_idx]);
         // Parents with flow into each child, by parent position. Visiting
         // only these, plus the first parent with no flow (weight 0), picks
         // the same parent as visiting every parent in order: a tie goes to
@@ -22795,6 +22828,29 @@ fn treemap_level<'a>(
     Some((active, rects))
 }
 
+/// The longest treemap tooltip breadcrumb, in characters. A longer one keeps
+/// its last `MAX_TREEMAP_PATH_CHARS - 1` characters after a leading `…`, so a
+/// long ancestor label isn't copied in full into every descendant's tile and
+/// tooltip.
+pub const MAX_TREEMAP_PATH_CHARS: usize = 1_000;
+
+/// `parent > label`, or `label` at a root, cut to [`MAX_TREEMAP_PATH_CHARS`].
+fn treemap_breadcrumb(parent: &str, label: &str) -> String {
+    let path = if parent.is_empty() {
+        label.to_string()
+    } else {
+        format!("{parent} > {label}")
+    };
+    let n = path.chars().count();
+    if n <= MAX_TREEMAP_PATH_CHARS {
+        return path;
+    }
+    let skip = n - (MAX_TREEMAP_PATH_CHARS - 1);
+    let mut out = String::from("…");
+    out.extend(path.chars().skip(skip));
+    out
+}
+
 /// Collect the tiles of every node, parents before their children, tracking the
 /// leaf index for `color_values`. Uses a heap stack, so a deep tree can't
 /// overflow the thread's stack. Each root takes its colour from the category10
@@ -22854,11 +22910,7 @@ fn collect_treemap_tiles(
             None
         };
 
-        let path = if level.path.is_empty() {
-            node.label.clone()
-        } else {
-            format!("{} > {}", level.path, node.label)
-        };
+        let path = treemap_breadcrumb(&level.path, &node.label);
 
         tiles.push(Tile {
             label: node.label.clone(),
@@ -23649,9 +23701,10 @@ fn add_bump(bp: &BumpPlot, scene: &mut Scene, computed: &ComputedLayout, layout:
         };
 
         // ── Connecting curves ─────────────────────────────────────────────
+        // Only the series' own ranks: a time past its end is a gap, and
+        // looping to n_time cost n_time per series however short it was.
         let mut prev: Option<(f64, f64)> = None;
-        for t in 0..n_time {
-            let rank_opt = s.ranks.get(t).and_then(|r| *r);
+        for (t, &rank_opt) in s.ranks.iter().take(n_time).enumerate() {
             let x_data = (t + 1) as f64;
             if let Some(r) = rank_opt {
                 let y_data = n as f64 + 1.0 - r;
@@ -23683,8 +23736,7 @@ fn add_bump(bp: &BumpPlot, scene: &mut Scene, computed: &ComputedLayout, layout:
         }
 
         // ── Dots ─────────────────────────────────────────────────────────
-        for t in 0..n_time {
-            let rank_opt = s.ranks.get(t).and_then(|r| *r);
+        for (t, &rank_opt) in s.ranks.iter().take(n_time).enumerate() {
             let x_data = (t + 1) as f64;
             if let Some(r) = rank_opt {
                 let y_data = n as f64 + 1.0 - r;

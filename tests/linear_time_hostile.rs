@@ -568,3 +568,76 @@ fn sankey_build_and_left_colouring_with_many_nodes() {
     });
     assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
 }
+
+#[test]
+fn sankey_left_colouring_on_a_long_chain() {
+    // Left colouring rescanned every link (or alluvium) for each display
+    // column, and a chain gives one column per node: 100,000 links is about
+    // 10^10 steps.
+    let scene = hostile::bounded(64 << 20, || {
+        let links: Vec<(String, String, f64)> = (0..100_000usize)
+            .map(|i| (format!("n{i}"), format!("n{}", i + 1), 1.0))
+            .collect();
+        sankey_scene(SankeyPlot::new().with_left_coloring().with_links(links))
+    });
+    assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+
+    // One alluvium through 30,000 axes and 30,000 alluvia through two.
+    let scene = hostile::bounded(64 << 20, || {
+        let mut s = SankeyPlot::new()
+            .with_left_coloring()
+            .with_alluvium((0..30_000usize).map(|i| format!("s{i}")), 1.0);
+        for i in 0..30_000usize {
+            s = s.with_alluvium(["s0".to_string(), format!("t{}", i % 50)], 1.0);
+        }
+        sankey_scene(s)
+    });
+    assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+}
+
+#[test]
+fn bump_with_one_long_series_and_many_short_ones() {
+    // Ranking from raw values built a series x longest-series grid, and the
+    // renderer looped over every time point for every series: 30,000 x 30,000
+    // here (about 14 GB for the raw grid).
+    use kuva::plot::bump::BumpPlot;
+    let n = 30_000usize;
+    for raw in [false, true] {
+        let svg = hostile::bounded(64 << 20, move || {
+            let mut bp = BumpPlot::new()
+                .with_show_series_labels(false)
+                .with_legend(false);
+            if raw {
+                bp = bp.with_raw_series("long", (0..n).map(|t| (t % 9) as f64));
+                for s in 0..n {
+                    bp = bp.with_raw_series(format!("s{s}"), [s as f64]);
+                }
+            } else {
+                bp = bp.with_series("long", (0..n).map(|t| (t % 9 + 1) as f64));
+                for s in 0..n {
+                    bp = bp.with_series(format!("s{s}"), [(s + 1) as f64]);
+                }
+            }
+            svg(Plot::Bump(bp))
+        });
+        assert!(svg.contains("<svg"), "raw {raw}");
+    }
+}
+
+#[test]
+fn bump_ranks_with_many_ties() {
+    // Each tied value summed the ranks of its whole tie group, so 100,000
+    // equal values at one time point took about 10^10 steps.
+    use kuva::plot::bump::BumpPlot;
+    let svg = hostile::bounded(64 << 20, || {
+        let mut bp = BumpPlot::new()
+            .with_show_series_labels(false)
+            .with_legend(false);
+        for s in 0..100_000 {
+            bp = bp.with_raw_series(format!("s{s}"), [1.0, s as f64]);
+        }
+        svg(Plot::Bump(bp))
+    });
+    // Every series shares rank 50,000.5 at the first time point.
+    assert!(svg.contains("<svg"));
+}

@@ -78,6 +78,8 @@ let plot = BumpPlot::new()
     .with_x_labels(["A", "B", "C", "D"]);
 ```
 
+A series shorter than the others is treated as absent at the later time points.
+
 ## Tie-breaking modes
 
 | Mode | Behavior |
@@ -108,6 +110,8 @@ Beta    2022   1
 Gamma   2021   3
 Gamma   2022   2
 ```
+
+Each series gets a value slot for every distinct time label, so distinct series times distinct time labels may be at most 1,000,000; larger input is an error.
 
 ### Usage
 

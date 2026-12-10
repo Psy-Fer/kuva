@@ -989,18 +989,10 @@ impl Plot {
                 }
                 let x_min = sa.x.iter().cloned().fold(f64::INFINITY, f64::min);
                 let x_max = sa.x.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-                let n = sa.x.len();
                 let y_max = if sa.normalized {
                     100.0
                 } else {
-                    (0..n)
-                        .map(|i| {
-                            sa.series
-                                .iter()
-                                .map(|s| s.get(i).copied().unwrap_or(0.0))
-                                .sum::<f64>()
-                        })
-                        .fold(0.0_f64, f64::max)
+                    sa.column_totals().into_iter().fold(0.0_f64, f64::max)
                 };
                 Some(((x_min, x_max), (0.0, y_max)))
             }
@@ -1678,11 +1670,17 @@ impl Plot {
                     + r.grid_lines.min(MAX_COUNT_OPTION) * r.axes.len()
                     + 30
             }
-            Plot::Streamgraph(sg) => sg.series.len() * (sg.x.len() * 3 + 2) + 20,
+            Plot::Streamgraph(sg) => {
+                if sg.cell_count() > crate::plot::streamgraph::MAX_STREAM_CELLS {
+                    20
+                } else {
+                    sg.series.len() * (sg.x.len() * 3 + 2) + 20
+                }
+            }
             Plot::Hexbin(hb) => hb.n_bins.saturating_mul(hb.n_bins) / 2,
             Plot::Treemap(tm) => tm.node_count() * 3 + 10,
             Plot::Sunburst(sb) => sb.node_count() * 2 + 10,
-            Plot::Bump(bp) => bp.total_series_count() * bp.n_time_points() * 3 + 20,
+            Plot::Bump(bp) => bp.rank_value_count().saturating_mul(3) + 20,
             Plot::Funnel(fp) => fp.stage_count() * 6 + 20,
             Plot::Rose(rp) => {
                 rp.n_sectors() * rp.series.len().max(1) * 2

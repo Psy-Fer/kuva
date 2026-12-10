@@ -173,7 +173,7 @@ std::fs::write("calendar.svg", svg).unwrap();
 
 A period can also span more than a year — each period becomes one calendar row.
 
-Each start and end must be a valid `YYYY-MM-DD` date, and a period may not end before it starts (a one-day period, start equal to end, is fine). A period that breaks either rule is not drawn, and rendering adds a `calendar.period_skipped` warning to the scene naming it (see [Limits and Warnings](../reference/warnings.md)). Call `check_periods()` before rendering to get the problem as an error instead.
+Each start and end must be a valid `YYYY-MM-DD` date, and a period may not end before it starts (a one-day period, start equal to end, is fine). A period that breaks either rule is not drawn, and rendering adds a `calendar.period_skipped` warning to the scene naming it. Only the first 10 rejected periods (`MAX_PERIOD_WARNINGS`) are named; one more warning counts the rest (see [Limits and Warnings](../reference/warnings.md)). Call `check_periods()` before rendering to get the problem as an error instead.
 
 ## Aggregation modes
 

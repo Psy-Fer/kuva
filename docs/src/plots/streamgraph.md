@@ -134,6 +134,12 @@ let sg = StreamgraphPlot::new()
 
 ---
 
+## Limits
+
+Every series is laid out at every `x` value, with a missing value counted as 0, so the cost is the number of series times the length of `x`. A streamgraph with more than `MAX_STREAM_CELLS` (2,000,000) cells is not drawn and rendering adds a `streamgraph.too_many_cells` warning (see [Limits and Warnings](../reference/warnings.md)). `kuva streamgraph` reports this as an error before rendering. In the CLI, x comes from the first group, so groups with different numbers of rows usually mean the input needs one row per x value in each group.
+
+---
+
 ## Builder reference
 
 | Method | Default | Description |

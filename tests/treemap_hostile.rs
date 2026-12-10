@@ -169,3 +169,44 @@ fn deep_chain_on_a_large_canvas_renders() {
     let n = svg.matches("<rect").count();
     assert!(n > 2_000, "{n}");
 }
+
+#[test]
+fn a_long_parent_label_is_not_copied_into_every_tile() {
+    // Every tile's breadcrumb and tooltip copied the whole path, so a 100 KB
+    // parent label over 20,000 children was about 6 GB of strings.
+    let long = "x".repeat(100_000);
+    for tooltips in [true, false] {
+        let long = long.clone();
+        let svg = bounded(64 << 20, move || {
+            let children = (0..20_000)
+                .map(|i| TreemapNode::leaf(format!("c{i}"), 1.0))
+                .collect();
+            render(Plot::Treemap(
+                TreemapPlot::new()
+                    .with_children(long, children)
+                    .with_show_labels(false)
+                    .with_tooltips(tooltips),
+            ))
+        });
+        assert!(svg.len() < 40 << 20, "{} bytes", svg.len());
+        if tooltips {
+            // The root keeps the end of its own label; a child's breadcrumb
+            // ends in its own label after the cut.
+            let cut = format!("<title>…{} &gt; c7\n1.0000</title>", "x".repeat(994));
+            assert!(svg.contains(&cut));
+        }
+    }
+
+    // Short paths are unchanged.
+    let svg = render(Plot::Treemap(TreemapPlot::new().with_children(
+        "root",
+        vec![TreemapNode::new(
+            "mid",
+            vec![TreemapNode::leaf("leaf", 2.0)],
+        )],
+    )));
+    assert!(
+        svg.contains("<title>root &gt; mid &gt; leaf\n2.0000</title>"),
+        "{svg}"
+    );
+}

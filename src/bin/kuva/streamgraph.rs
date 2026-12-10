@@ -1,6 +1,6 @@
 use clap::Args;
 
-use kuva::plot::streamgraph::{StreamBaseline, StreamOrder, StreamgraphPlot};
+use kuva::plot::streamgraph::{StreamBaseline, StreamOrder, StreamgraphPlot, MAX_STREAM_CELLS};
 use kuva::render::layout::Layout;
 use kuva::render::palette::Palette;
 use kuva::render::plots::Plot;
@@ -138,6 +138,19 @@ pub fn run(args: StreamgraphArgs) -> Result<(), String> {
 
         let color = palette[i].to_string();
         plot = plot.with_series(ys).with_color(color).with_label(name);
+    }
+    // Every group is laid out at every x of the first group, so ragged groups
+    // can cost far more than the rows given. Report it here rather than draw
+    // an empty plot with a warning.
+    if plot.cell_count() > MAX_STREAM_CELLS {
+        return Err(format!(
+            "streamgraph would need {} groups x {} x values = {} cells (x comes from the first \
+             group), over the {MAX_STREAM_CELLS} cell limit. Check that every group has one row \
+             per x value and that the right columns are selected.",
+            plot.series.len(),
+            plot.x.len(),
+            plot.cell_count()
+        ));
     }
 
     // Auto-set axis labels
