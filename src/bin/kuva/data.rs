@@ -868,21 +868,37 @@ pub(crate) const PARQUET_TEXT_LIMIT: u64 = 2 << 30;
 /// describe millions of rows in a few bytes, so file size alone doesn't bound
 /// memory use the way it does for CSV.
 ///
-/// Known hole: the parquet crate allocates each page's declared uncompressed
-/// size (up to 2 GiB, an i32 in the page header) before kuva sees any rows, so
-/// one crafted page can still cost that much memory briefly.
+/// Columns whose type kuva can't show as text are not decoded at all (see
+/// [`renders_as_text`]), and each decoded batch's memory is checked against
+/// `batch_bytes`.
+///
+/// Known holes: the parquet crate allocates each page's declared uncompressed
+/// size (up to 2 GiB, an i32 in the page header) before kuva sees any rows, and
+/// a whole batch ([`PARQUET_BATCH_ROWS`] rows) is decoded before its size is
+/// checked, so a crafted file can still cost that much memory briefly.
 #[cfg(feature = "parquet")]
 #[derive(Debug, Clone, Copy)]
 struct ParquetLimits {
     cells: u64,
     text_bytes: u64,
+    batch_bytes: usize,
 }
+
+/// Most memory one decoded batch of parquet rows may hold.
+#[cfg(feature = "parquet")]
+pub(crate) const PARQUET_BATCH_LIMIT: usize = 1 << 30;
+
+/// Rows decoded per parquet batch. Smaller batches mean less is decoded
+/// before each memory check.
+#[cfg(feature = "parquet")]
+const PARQUET_BATCH_ROWS: usize = 8192;
 
 #[cfg(feature = "parquet")]
 impl ParquetLimits {
     const DEFAULT: Self = Self {
         cells: PARQUET_CELL_LIMIT,
         text_bytes: PARQUET_TEXT_LIMIT,
+        batch_bytes: PARQUET_BATCH_LIMIT,
     };
 
     /// `what` is "declares" for the up-front check and "has at least" for the
@@ -893,6 +909,36 @@ impl ParquetLimits {
              limit. Select fewer columns, or filter or aggregate the data first.",
             self.cells
         )
+    }
+}
+
+/// Can [`arrow_value_to_string`] show a value of this type? Numbers, booleans,
+/// strings, dates, and dictionaries of those. Other columns (binary, nested
+/// lists, structs and maps, timestamps, decimals) would only show as empty
+/// cells, and binary and nested ones can decode to far more memory than the
+/// file takes, so they are left out of the read and their cells are empty.
+#[cfg(feature = "parquet")]
+fn renders_as_text(dt: &arrow_schema::DataType) -> bool {
+    use arrow_schema::DataType as D;
+    match dt {
+        D::Float32
+        | D::Float64
+        | D::Int8
+        | D::Int16
+        | D::Int32
+        | D::Int64
+        | D::UInt8
+        | D::UInt16
+        | D::UInt32
+        | D::UInt64
+        | D::Boolean
+        | D::Utf8
+        | D::LargeUtf8
+        | D::Utf8View
+        | D::Date32
+        | D::Date64 => true,
+        D::Dictionary(key, value) => key.is_dictionary_key_type() && renders_as_text(value),
+        _ => false,
     }
 }
 
@@ -1057,15 +1103,33 @@ where
         return Err(limits.too_many_cells("declares", declared_rows, n_cols));
     }
 
-    let mask = ProjectionMask::roots(&parquet_schema, col_indices);
+    // Columns kuva can't show as text stay in the header as empty cells but
+    // are not decoded. `slots[k]` is header column k's place in the batch.
+    let mut decoded = Vec::with_capacity(col_indices.len());
+    let slots: Vec<Option<usize>> = col_indices
+        .iter()
+        .map(|&i| {
+            renders_as_text(fields[i].data_type()).then(|| {
+                decoded.push(i);
+                decoded.len() - 1
+            })
+        })
+        .collect();
 
-    let batch_reader = builder
-        .with_projection(mask)
-        .with_batch_size(65536)
-        .build()
-        .map_err(|e| format!("Cannot build parquet reader: {e}"))?;
-
-    let rows = collect_parquet_rows(batch_reader, limits)?;
+    let rows = if decoded.is_empty() {
+        // Nothing to decode: one row of empty cells per declared row, which
+        // the cell check above has already bounded.
+        let n = usize::try_from(declared_rows).unwrap_or(usize::MAX);
+        vec![vec![String::new(); slots.len()]; n]
+    } else {
+        let mask = ProjectionMask::roots(&parquet_schema, decoded);
+        let batch_reader = builder
+            .with_projection(mask)
+            .with_batch_size(PARQUET_BATCH_ROWS)
+            .build()
+            .map_err(|e| format!("Cannot build parquet reader: {e}"))?;
+        collect_parquet_rows(batch_reader, &slots, limits)?
+    };
 
     Ok(DataTable {
         header: Some(std::sync::Arc::new(Header::new(header))),
@@ -1075,9 +1139,14 @@ where
 
 /// Turn every batch into rows of strings, keeping running totals of cells and
 /// text bytes so a file whose metadata under-reports its size still stops at
-/// the limits.
+/// the limits. `slots` gives each output column's index in the batch, or
+/// `None` for a column that was not decoded (an empty cell in every row).
 #[cfg(feature = "parquet")]
-fn collect_parquet_rows<I>(batches: I, limits: ParquetLimits) -> Result<Vec<Vec<String>>, String>
+fn collect_parquet_rows<I>(
+    batches: I,
+    slots: &[Option<usize>],
+    limits: ParquetLimits,
+) -> Result<Vec<Vec<String>>, String>
 where
     I: IntoIterator<Item = Result<arrow_array::RecordBatch, arrow_schema::ArrowError>>,
 {
@@ -1086,8 +1155,17 @@ where
     let mut text: u64 = 0;
     for batch_result in batches {
         let batch = batch_result.map_err(|e| format!("Failed to read parquet batch: {e}"))?;
+        let mem = batch.get_array_memory_size();
+        if mem > limits.batch_bytes {
+            return Err(format!(
+                "parquet input decodes to {mem} bytes for {} rows, over the {} byte limit \
+                 for one batch. Select fewer columns, or filter or aggregate the data first.",
+                batch.num_rows(),
+                limits.batch_bytes
+            ));
+        }
         let n_rows = batch.num_rows();
-        let n_cols = batch.num_columns();
+        let n_cols = slots.len();
         cells = cells.saturating_add((n_rows as u64).saturating_mul(n_cols.max(1) as u64));
         if cells > limits.cells {
             return Err(limits.too_many_cells(
@@ -1099,7 +1177,11 @@ where
         rows.reserve(n_rows);
         for ri in 0..n_rows {
             let mut row = Vec::with_capacity(n_cols);
-            for ci in 0..n_cols {
+            for slot in slots {
+                let Some(ci) = *slot else {
+                    row.push(String::new());
+                    continue;
+                };
                 let col = batch.column(ci).as_ref();
                 text = text.saturating_add(arrow_value_len(col, ri) as u64);
                 if text > limits.text_bytes {
@@ -1850,6 +1932,7 @@ mod tests {
     const SMALL: ParquetLimits = ParquetLimits {
         cells: 1_000,
         text_bytes: 10_000,
+        batch_bytes: PARQUET_BATCH_LIMIT,
     };
 
     #[test]
@@ -1891,7 +1974,7 @@ mod tests {
             .with_batch_size(100)
             .build()
             .unwrap();
-        let err = collect_parquet_rows(reader, SMALL).unwrap_err();
+        let err = collect_parquet_rows(reader, &[Some(0), Some(1)], SMALL).unwrap_err();
         assert!(err.contains("has at least 600 rows x 2"), "{err}");
     }
 
@@ -1927,6 +2010,146 @@ mod tests {
             arrow_value_to_string(batch.column(1).as_ref(), rows - 1),
             text
         );
+    }
+
+    fn write_parquet(batch: arrow_array::RecordBatch, dictionary: bool) -> Vec<u8> {
+        use parquet::arrow::ArrowWriter;
+        use parquet::file::properties::WriterProperties;
+        let props = WriterProperties::builder()
+            .set_dictionary_enabled(dictionary)
+            .build();
+        let mut buf = Vec::new();
+        let mut writer = ArrowWriter::try_new(&mut buf, batch.schema(), Some(props)).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        buf
+    }
+
+    /// Finding 01YA49Wg: binary and nested columns were decoded in full and
+    /// then shown as empty cells, outside both limits. A dictionary-encoded
+    /// binary value repeated in every row decodes to a copy per row, and a
+    /// list column decodes every element. These columns are now left out of
+    /// the read: with a 1 MB batch limit, decoding either would be refused.
+    #[test]
+    fn parquet_binary_and_nested_columns_are_not_decoded() {
+        use arrow_array::builder::{Int64Builder, ListBuilder};
+        use arrow_array::{Array, BinaryArray, Int64Array, LargeBinaryArray, RecordBatch};
+        use arrow_schema::{DataType, Field, Schema};
+
+        let rows = 2_048;
+        let blob = vec![7u8; 10_000];
+        let mut list = ListBuilder::new(Int64Builder::new());
+        for r in 0..rows {
+            // One long row, the rest empty: 200,000 elements.
+            if r == 0 {
+                list.values().append_slice(&vec![1; 200_000]);
+            }
+            list.append(true);
+        }
+        let list = list.finish();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("n", DataType::Int64, false),
+            Field::new("bin", DataType::Binary, false),
+            Field::new("large", DataType::LargeBinary, false),
+            Field::new("list", list.data_type().clone(), true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from_iter_values(0..rows as i64)),
+                Arc::new(BinaryArray::from_iter_values(std::iter::repeat_n(
+                    blob.as_slice(),
+                    rows,
+                ))),
+                Arc::new(LargeBinaryArray::from_iter_values(std::iter::repeat_n(
+                    blob.as_slice(),
+                    rows,
+                ))),
+                Arc::new(list),
+            ],
+        )
+        .unwrap();
+        let bytes = write_parquet(batch, true);
+        assert!(bytes.len() < 500_000, "file is {} bytes", bytes.len());
+
+        let limits = ParquetLimits {
+            cells: 100_000,
+            text_bytes: 1 << 20,
+            batch_bytes: 1 << 20,
+        };
+        for project in [
+            vec![],
+            vec![ColSpec::Name("bin".into()), ColSpec::Name("n".into())],
+        ] {
+            let table =
+                from_parquet_limited(bytes::Bytes::from(bytes.clone()), &project, limits).unwrap();
+            assert_eq!(table.rows.len(), rows);
+            let last = &table.rows[rows - 1];
+            assert!(last.contains(&(rows - 1).to_string()), "{last:?}");
+            assert!(
+                last.iter().filter(|c| c.is_empty()).count() >= 1,
+                "{last:?}"
+            );
+        }
+
+        // A file of only such columns gives one empty row per row.
+        let only_bin = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new(
+                "bin",
+                DataType::Binary,
+                false,
+            )])),
+            vec![Arc::new(BinaryArray::from_iter_values(
+                std::iter::repeat_n(blob.as_slice(), rows),
+            ))],
+        )
+        .unwrap();
+        let table = from_parquet_limited(
+            bytes::Bytes::from(write_parquet(only_bin, true)),
+            &[],
+            limits,
+        )
+        .unwrap();
+        assert_eq!(table.rows, vec![vec![String::new()]; rows]);
+    }
+
+    /// Plain-encoded strings decode to a copy of every value, which the
+    /// per-batch memory check catches before the rows are turned into text.
+    #[test]
+    fn parquet_batch_memory_limit_stops_the_read() {
+        let text = "x".repeat(1_000);
+        let batch = {
+            use arrow_array::{RecordBatch, StringArray};
+            use arrow_schema::{DataType, Field, Schema};
+            RecordBatch::try_new(
+                Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, false)])),
+                vec![Arc::new(StringArray::from_iter_values(
+                    std::iter::repeat_n(text.as_str(), 4_096),
+                ))],
+            )
+            .unwrap()
+        };
+        let bytes = write_parquet(batch, false);
+        let limits = ParquetLimits {
+            cells: 100_000,
+            text_bytes: 1 << 30,
+            batch_bytes: 1 << 20,
+        };
+        let err = from_parquet_limited(bytes::Bytes::from(bytes.clone()), &[], limits).unwrap_err();
+        assert!(
+            err.contains("over the 1048576 byte limit for one batch"),
+            "{err}"
+        );
+        let table = from_parquet_limited(
+            bytes::Bytes::from(bytes),
+            &[],
+            ParquetLimits {
+                batch_bytes: 64 << 20,
+                ..limits
+            },
+        )
+        .unwrap();
+        assert_eq!(table.rows.len(), 4_096);
     }
 }
 

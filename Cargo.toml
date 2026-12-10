@@ -78,13 +78,16 @@ typst-math = [
     "dep:typst-svg",
     "dep:typst-render",
     "dep:typst-library",
+    "dep:unicode-segmentation",
 ]
 # Typst markup output backend. Emits .typ source the user compiles externally
-# with `typst compile fig.typ` — pure string emission, no deps. The TypstBackend
+# with `typst compile fig.typ` — pure string emission. Its only dependency is
+# `unicode-segmentation` (also used by Typst's own lexer), so the math check
+# splits labels into grapheme clusters the way Typst does. The TypstBackend
 # itself handles `$...$` math via native Typst math syntax. Opt-in (not in
 # `full`) for the same reason as `typst-math`: emitting Typst markup is an
 # extra, not a core output path. Upstream issue #16.
-typst      = []
+typst      = ["dep:unicode-segmentation"]
 # Adds `kuva doom` subcommand and generates a self-contained DOOM SVG.
 # Build downloads doom.wasm + doom1.wad from the kuva doom-assets release.
 # Run once: cargo build --bin kuva --features cli,doom
@@ -120,6 +123,9 @@ typst         = { version = "0.14", optional = true }
 typst-svg     = { version = "0.14", optional = true }
 typst-render  = { version = "0.14", optional = true }
 typst-library = { version = "0.14", optional = true }
+# The version Typst's lexer uses, so the math label check forms grapheme
+# clusters exactly as Typst does.
+unicode-segmentation = { version = "1.13", optional = true }
 
 [dev-dependencies]
 rand = "0.9.3"

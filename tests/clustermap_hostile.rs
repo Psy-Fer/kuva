@@ -225,3 +225,85 @@ fn a_large_supplied_tree_renders_in_linear_time() {
     });
     assert!(scene.elements.len() > 2 * LEAVES);
 }
+
+fn mismatched(scene: &Scene) -> Vec<String> {
+    scene
+        .warnings
+        .iter()
+        .filter(|w| w.code == "clustermap.tree_mismatch")
+        .map(|w| w.message.clone())
+        .collect()
+}
+
+/// A flat tree: one root over `leaves` leaves, every one labelled `label(i)`.
+fn star(leaves: usize, label: impl Fn(usize) -> String) -> PhyloTree {
+    let mut nodes = vec![node(0, None, (1..=leaves).collect())];
+    for i in 0..leaves {
+        nodes.push(node(i + 1, Some(&label(i)), vec![]));
+    }
+    tree_from(nodes, 0)
+}
+
+#[test]
+fn trees_whose_leaves_repeat_a_label_cannot_grow_the_body() {
+    // Each leaf labelled "a" mapped to row 0, so the body had one row per
+    // leaf: 20,000 x 20,000 cells from a 2 x 2 matrix.
+    let scene = hostile::bounded(64 << 20, || {
+        render(
+            Clustermap::new()
+                .with_data(vec![vec![1.0, 2.0], vec![3.0, 4.0]])
+                .with_row_labels(["a", "b"])
+                .with_col_labels(["a", "b"])
+                .with_row_tree(star(20_000, |_| "a".into()))
+                .with_col_tree(star(20_000, |_| "a".into())),
+        )
+    });
+    let rects = scene
+        .elements
+        .iter()
+        .filter(|p| matches!(p, kuva::render::render::Primitive::Rect { .. }))
+        .count();
+    assert!(rects < 100, "{rects} rects");
+    let warned = mismatched(&scene);
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    assert!(
+        warned[0].contains("row tree has 20000 leaves but only 1 match"),
+        "{}",
+        warned[0]
+    );
+}
+
+#[test]
+fn a_tree_that_matches_the_axis_is_drawn_without_a_warning() {
+    let cm = || {
+        Clustermap::new()
+            .with_data(vec![vec![1.0, 2.0, 3.0]; 3])
+            .with_row_labels(["a", "b", "c"])
+            .with_col_labels(["x", "y", "z"])
+            .with_cluster_cols(false)
+    };
+    // Leaves in the order c, a, b.
+    let ok = render(cm().with_row_tree(star(3, |i| ["c", "a", "b"][i].into())));
+    assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
+    let t = texts(&ok);
+    let pos = |s: &str| t.iter().position(|x| x == s).unwrap();
+    assert!(pos("c") < pos("a") && pos("a") < pos("b"), "{t:?}");
+
+    // One repeated leaf: the body keeps c, a, b once each and the
+    // dendrogram, which would no longer line up, is left out.
+    // The dendrogram is drawn with lines (so are a few other parts).
+    let lines = |scene: &Scene| {
+        scene
+            .elements
+            .iter()
+            .filter(|p| matches!(p, kuva::render::render::Primitive::Line { .. }))
+            .count()
+    };
+    let no_tree = render(cm().with_cluster_rows(false));
+    assert!(lines(&ok) > lines(&no_tree));
+    let repeated = render(cm().with_row_tree(star(4, |i| ["c", "a", "c", "b"][i].into())));
+    assert_eq!(mismatched(&repeated).len(), 1);
+    let t = texts(&repeated);
+    assert_eq!(t.iter().filter(|s| *s == "c").count(), 1, "{t:?}");
+    assert_eq!(lines(&repeated), lines(&no_tree), "dendrogram still drawn");
+}

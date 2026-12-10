@@ -8955,9 +8955,74 @@ pub(crate) fn clustermap_frame(cm: &Clustermap, tsf: f64, fonts: &FontSet) -> Cl
     }
 }
 
-fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout) {
-    use crate::plot::phylo::post_order_dfs;
+/// The matrix indices of one clustermap axis in tree leaf order, and the tree
+/// to draw as its dendrogram.
+///
+/// A computed (UPGMA) tree's leaf `i` is index `i`. A supplied tree's leaves
+/// are matched to the axis labels, and each index is used once, at its first
+/// leaf, so a tree whose leaves repeat a label can't make the body longer than
+/// the axis (it used to give leaves x leaves cells). The dendrogram places
+/// every leaf one cell apart, so when a supplied tree has leaves that match no
+/// label, or repeat one, it no longer lines up with the body: it is not drawn
+/// and a `clustermap.tree_mismatch` warning is added. Without a tree the axis
+/// keeps data order.
+fn clustermap_leaf_order(
+    tree: Option<(Vec<crate::plot::phylo::PhyloNode>, usize)>,
+    supplied: bool,
+    labels: &[String],
+    n: usize,
+    what: &str,
+    scene: &mut Scene,
+) -> (
+    Vec<usize>,
+    Option<(Vec<crate::plot::phylo::PhyloNode>, usize)>,
+) {
+    let Some((nodes, root)) = tree else {
+        return ((0..n).collect(), None);
+    };
+    let leaves: Vec<usize> = crate::plot::phylo::post_order_dfs(root, &nodes)
+        .into_iter()
+        .filter(|&id| nodes[id].children.is_empty())
+        .collect();
+    if !supplied {
+        let order = leaves.iter().copied().filter(|&id| id < n).collect();
+        return (order, Some((nodes, root)));
+    }
+    let label_to_idx: HashMap<&str, usize> = labels
+        .iter()
+        .take(n)
+        .enumerate()
+        .map(|(i, s)| (s.as_str(), i))
+        .collect();
+    let mut used = vec![false; n];
+    let mut order = Vec::with_capacity(leaves.len().min(n));
+    for &id in &leaves {
+        if let Some(i) = nodes[id]
+            .label
+            .as_deref()
+            .and_then(|l| label_to_idx.get(l).copied())
+        {
+            if !std::mem::replace(&mut used[i], true) {
+                order.push(i);
+            }
+        }
+    }
+    if order.len() == leaves.len() {
+        return (order, Some((nodes, root)));
+    }
+    scene.warn(
+        "clustermap.tree_mismatch",
+        format!(
+            "clustermap {what} tree has {} leaves but only {} match distinct {what} labels; \
+             its dendrogram is not drawn",
+            leaves.len(),
+            order.len()
+        ),
+    );
+    (order, None)
+}
 
+fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout) {
     // Work on a copy with a consistent shape when rows are ragged or the label
     // lists don't match the matrix (see `Clustermap::shape_fixed`).
     let fixed = cm.shape_fixed();
@@ -9039,47 +9104,24 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
 
     // ── Step 2: Leaf order → data permutation ────────────────────────────────
 
-    let row_perm: Vec<usize> = if let Some((ref nodes, root)) = row_tree {
-        let labels = cm.row_labels.as_ref().unwrap_or(&default_row_labels);
-        let label_to_idx: HashMap<&str, usize> = labels
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (s.as_str(), i))
-            .collect();
-        post_order_dfs(root, nodes)
-            .into_iter()
-            .filter(|&id| nodes[id].children.is_empty())
-            .filter_map(|id| {
-                nodes[id]
-                    .label
-                    .as_deref()
-                    .and_then(|l| label_to_idx.get(l).copied())
-            })
-            .collect()
-    } else {
-        (0..n_rows).collect()
-    };
-
-    let col_perm: Vec<usize> = if let Some((ref nodes, root)) = col_tree {
-        let labels = cm.col_labels.as_ref().unwrap_or(&default_col_labels);
-        let label_to_idx: HashMap<&str, usize> = labels
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (s.as_str(), i))
-            .collect();
-        post_order_dfs(root, nodes)
-            .into_iter()
-            .filter(|&id| nodes[id].children.is_empty())
-            .filter_map(|id| {
-                nodes[id]
-                    .label
-                    .as_deref()
-                    .and_then(|l| label_to_idx.get(l).copied())
-            })
-            .collect()
-    } else {
-        (0..n_cols).collect()
-    };
+    let row_labels_full = cm.row_labels.as_ref().unwrap_or(&default_row_labels);
+    let col_labels_full = cm.col_labels.as_ref().unwrap_or(&default_col_labels);
+    let (row_perm, row_tree) = clustermap_leaf_order(
+        row_tree,
+        cm.row_tree.is_some(),
+        row_labels_full,
+        n_rows,
+        "row",
+        scene,
+    );
+    let (col_perm, col_tree) = clustermap_leaf_order(
+        col_tree,
+        cm.col_tree.is_some(),
+        col_labels_full,
+        n_cols,
+        "column",
+        scene,
+    );
 
     // Reorder the cell matrix: numeric values, or category text in categorical mode.
     let data: Vec<Vec<f64>> = if numeric {

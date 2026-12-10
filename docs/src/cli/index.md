@@ -191,6 +191,8 @@ Column selection (`--x`, `--y`, `--value-col`, etc.) works identically to CSV/TS
 
 A parquet read stops with an error past 100,000,000 cells (rows times selected columns) or 2 GiB of cell text. The row count is checked against the file's metadata before anything is decoded, and again as rows are read. Selecting only the columns you need lowers the cell count. Rows are held as strings, about 100 bytes per cell, so a file near the cell limit can still need around 10 GB of memory.
 
+kuva shows numbers, booleans, strings and dates (and dictionary-encoded columns of those). Columns of any other type (binary, lists, structs, maps, timestamps, decimals) show as empty cells and are not decoded at all, since binary and nested columns can decode to far more memory than the file takes. Rows are decoded 8,192 at a time, and a batch that holds more than 1 GiB stops the read with an error. Known hole: a whole batch, and each page at its declared size (up to 2 GiB), is decoded before kuva can check it, so a crafted file can still use that much memory briefly.
+
 `--header`, `--no-header`, and `--delimiter` are ignored for parquet input (with a warning) since parquet is self-describing: it always carries its own schema and column names, so there's no header row to skip and no delimiter to guess.
 
 ---

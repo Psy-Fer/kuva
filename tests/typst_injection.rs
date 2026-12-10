@@ -147,3 +147,55 @@ fn comment_openers_in_labels_are_escaped() {
         assert!(line.ends_with(')'), "{line:?}");
     }
 }
+
+/// Finding 01P2QY7N: U+0600 joins the character after it into one grapheme
+/// cluster, which Typst's math lexer reads as plain text. Before a quote it
+/// hid the quote from the math check, which then skipped the ` std.panic(1) `
+/// after it as if it were a string, and before the closing `$` it kept Typst
+/// in math mode past the region. Such a label is now written as plain text,
+/// with no `$` region.
+#[test]
+fn prepend_characters_cannot_open_math_for_code() {
+    use kuva::render::render::{Primitive, Scene, TextAnchor};
+    let labels = [
+        "$\u{600}\"x + std.panic(1) \u{600}\"$",
+        "$x\u{600}$ + std.panic(1) $y$",
+    ];
+    for content in labels {
+        let mut scene = Scene::new(200.0, 100.0);
+        scene.add(Primitive::Text {
+            x: 10.0,
+            y: 20.0,
+            content: content.into(),
+            size: 12,
+            anchor: TextAnchor::Start,
+            rotate: None,
+            bold: false,
+            color: None,
+        });
+        let doc = TypstBackend::default().render_scene(&scene);
+        let line = doc
+            .lines()
+            .find(|l| l.contains("std"))
+            .unwrap_or_else(|| panic!("label missing from {doc}"));
+        // Every `$` left is escaped, so no equation starts.
+        assert!(
+            !line.replace("\\$", "").contains('$'),
+            "math region in {line:?}"
+        );
+    }
+    // An ordinary math label is still written as math.
+    let mut scene = Scene::new(200.0, 100.0);
+    scene.add(Primitive::Text {
+        x: 10.0,
+        y: 20.0,
+        content: "mass $\\mu$g".into(),
+        size: 12,
+        anchor: TextAnchor::Start,
+        rotate: None,
+        bold: false,
+        color: None,
+    });
+    let doc = TypstBackend::default().render_scene(&scene);
+    assert!(doc.contains("$μ$"), "{doc}");
+}

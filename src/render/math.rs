@@ -1050,6 +1050,104 @@ mod typst_tier {
         /// With the old whole-word check this label passed the gate, and Typst
         /// ran `std.eval` (with `1/0` as the argument it reported "cannot divide
         /// by zero"). Now it is refused before Typst sees it.
+        /// Finding 01P2QY7N: U+0600 joins the quote after it into one text
+        /// token for Typst, so the byte check skipped ` std.panic(1) ` as a
+        /// string while Typst evaluated it ("panicked with: [1]"). Before the
+        /// closing `$` it kept Typst in math past the region's end.
+        #[test]
+        fn prepend_characters_cannot_hide_code_from_the_gate() {
+            for label in [
+                "$\u{600}\"x + std.panic(1) \u{600}\"$",
+                "$x\u{600}$ + std.panic(1) $y$",
+            ] {
+                assert!(!typst_math_allowed(label), "{label:?}");
+                assert!(render_label_svg(label, 12.0, None).is_none());
+                assert!(render_label_pixmap(label, 12.0, None, 1.0).is_none());
+            }
+        }
+
+        /// Labels built from pieces that matter to Typst, with Prepend
+        /// characters and combining marks mixed in. Every label the gate
+        /// accepts is parsed with Typst's own parser, as `build_source`
+        /// writes it: it must have one equation per math region, and no code,
+        /// named argument or `std` anywhere.
+        #[test]
+        fn accepted_labels_parse_as_kuva_splits_them() {
+            use typst::syntax::{parse, SyntaxKind};
+            const PIECES: &[&str] = &[
+                "$",
+                "\"",
+                "#",
+                "\\",
+                "\u{600}",
+                "\u{6dd}",
+                "\u{110bd}",
+                "\u{301}",
+                "std",
+                ".",
+                "(",
+                ")",
+                ":",
+                "x",
+                " ",
+                "a",
+                "/",
+                "*",
+                "_",
+                "^",
+                "\r\n",
+                "eval",
+                "panic(1)",
+                "α",
+                "\\$",
+                "//",
+                "[",
+                "]",
+            ];
+            let mut seed = 0x2545_f491_4f6c_dd1du64;
+            let mut rnd = |m: usize| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % m as u64) as usize
+            };
+            let mut accepted = 0;
+            for _ in 0..20_000 {
+                let label: String = (0..1 + rnd(12))
+                    .map(|_| PIECES[rnd(PIECES.len())])
+                    .collect();
+                if !typst_math_allowed(&label) {
+                    continue;
+                }
+                accepted += 1;
+                let src = build_source(&label, 12.0, None);
+                let markup = src.lines().skip(2).collect::<Vec<_>>().join("\n");
+                let regions = split_segments(&label)
+                    .iter()
+                    .filter(|s| matches!(s, Segment::Math(_)))
+                    .count();
+                let root = parse(&markup);
+                let mut equations = 0;
+                let mut stack = vec![&root];
+                while let Some(node) = stack.pop() {
+                    match node.kind() {
+                        SyntaxKind::Equation => equations += 1,
+                        SyntaxKind::Hash | SyntaxKind::Named => {
+                            panic!("{label:?} gave {:?} in {markup:?}", node.kind())
+                        }
+                        SyntaxKind::Ident | SyntaxKind::MathIdent => {
+                            assert_ne!(node.text(), "std", "{label:?} in {markup:?}")
+                        }
+                        _ => {}
+                    }
+                    stack.extend(node.children());
+                }
+                assert_eq!(equations, regions, "{label:?} as {markup:?}");
+            }
+            // Enough of them pass for the check to mean something.
+            assert!(accepted > 1_000, "{accepted}");
+        }
+
         #[test]
         fn std_after_a_format_character_is_not_evaluated() {
             let label = "$\u{600}astd.eval(\"1\")$";
@@ -1288,15 +1386,89 @@ const MAX_TYPST_MATH_GROUPS: usize = 64;
 ///   fractions, scripts, roots, `!`, `.` and non-ASCII characters),
 ///
 /// or the label is longer than [`MAX_TYPST_LABEL_BYTES`]. Strings (`"..."`)
-/// are inert text in math and are skipped. A refused label is shown through
-/// the lookup tier instead, like one that fails to compile.
+/// are inert text in math and are skipped.
+///
+/// These checks read bytes, but Typst's math lexer keeps a grapheme cluster
+/// together as text, so a character that joins the one after it (Unicode
+/// Prepend class, such as U+0600) would hide a following `"` or the closing
+/// `$` from Typst while this check still saw it. So a region is also refused
+/// when any ASCII character in it, or its closing `$`, is not the first
+/// character of its grapheme cluster ([`ascii_starts_every_cluster`]). With
+/// the `typst-math` feature, a region that passes is then parsed with Typst's
+/// own parser and refused if it is not one well-formed equation or contains
+/// code (`#`), a named argument or the identifier `std`
+/// ([`typst_parse_allowed`]).
+///
+/// A refused label is shown through the lookup tier instead, like one that
+/// fails to compile.
 #[cfg(any(feature = "typst-math", feature = "typst"))]
 pub(crate) fn typst_math_allowed(label: &str) -> bool {
     label.len() <= MAX_TYPST_LABEL_BYTES
         && split_segments(label).iter().all(|seg| match seg {
             Segment::Text(_) => true,
-            Segment::Math(body) => typst_math_body_allowed(&to_typst_math(body)),
+            Segment::Math(body) => {
+                let src = to_typst_math(body);
+                // The byte scan first: it bounds the nesting, so the parser
+                // below can't recurse deeply.
+                typst_math_body_allowed(&src)
+                    && ascii_starts_every_cluster(&src)
+                    && typst_parse_allowed(&src)
+            }
         })
+}
+
+/// Is every ASCII character of `src`, and of the `$` that closes it, the first
+/// character of its grapheme cluster? Typst's math lexer reads an unknown
+/// character together with the rest of its cluster as one text token, so an
+/// ASCII character inside a cluster (after U+0600 and the other Prepend
+/// characters, or the LF of a CRLF) has no syntax meaning to Typst, though
+/// the byte checks treat it as `"`, `$` and so on. Markup is lexed one
+/// character at a time, so the text segments around the math need no such
+/// check. Uses the `unicode-segmentation` version Typst's lexer uses.
+#[cfg(any(feature = "typst-math", feature = "typst"))]
+fn ascii_starts_every_cluster(src: &str) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut closed = String::with_capacity(src.len() + 1);
+    closed.push_str(src);
+    closed.push('$');
+    closed
+        .graphemes(true)
+        .all(|g| g.chars().skip(1).all(|c| !c.is_ascii()))
+}
+
+/// Parse `$src$` with Typst's own parser and check that it is a single
+/// equation with no syntax errors and no code (`#`), named arguments or `std`
+/// identifier anywhere in it. This repeats what the byte checks enforce, as
+/// Typst itself reads the source, so a gap in those checks doesn't reach the
+/// compiler.
+#[cfg(feature = "typst-math")]
+fn typst_parse_allowed(src: &str) -> bool {
+    use typst::syntax::{parse, SyntaxKind};
+    let root = parse(&format!("${src}$"));
+    let mut top = root.children();
+    let (Some(eq), None) = (top.next(), top.next()) else {
+        return false;
+    };
+    if eq.kind() != SyntaxKind::Equation || root.erroneous() {
+        return false;
+    }
+    let mut stack = vec![eq];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            SyntaxKind::Hash | SyntaxKind::Named | SyntaxKind::Error => return false,
+            SyntaxKind::Ident | SyntaxKind::MathIdent if node.text() == "std" => return false,
+            _ => {}
+        }
+        stack.extend(node.children());
+    }
+    true
+}
+
+/// The `typst` backend alone has no Typst parser to ask; the byte and
+/// grapheme checks stand.
+#[cfg(all(feature = "typst", not(feature = "typst-math")))]
+fn typst_parse_allowed(_src: &str) -> bool {
+    true
 }
 
 #[cfg(any(feature = "typst-math", feature = "typst"))]
@@ -1657,6 +1829,48 @@ mod tests {
                 "{body:?} -> {:?}",
                 to_typst_math(body)
             );
+        }
+    }
+
+    /// Finding 01P2QY7N: a character that joins the next one into its
+    /// grapheme cluster hides an ASCII syntax character from Typst, so it is
+    /// refused before every one of them, in the middle of a region and before
+    /// its closing `$`. The Prepend characters here come from several blocks
+    /// (Arabic, Syriac, Malayalam, Kaithi).
+    #[cfg(any(feature = "typst-math", feature = "typst"))]
+    #[test]
+    fn typst_math_refuses_ascii_joined_to_the_character_before() {
+        let joiners = [
+            '\u{600}',
+            '\u{6dd}',
+            '\u{70f}',
+            '\u{890}',
+            '\u{8e2}',
+            '\u{d4e}',
+            '\u{110bd}',
+        ];
+        for p in joiners {
+            for special in "\"$\\#()[]{}:/_^.!,;&'*-<>=|~ax1".chars() {
+                let label = format!("$x {p}{special} y$");
+                assert!(!typst_math_allowed(&label), "should refuse {label:?}");
+            }
+            let label = format!("$x{p}$ + std.panic(1) $y$");
+            assert!(!typst_math_allowed(&label), "should refuse {label:?}");
+        }
+        // CR LF is one cluster too.
+        assert!(!typst_math_allowed("$x\r\ny$"));
+        // A Prepend character before a non-ASCII one, or in a text segment
+        // (markup is lexed one character at a time), hides nothing, and
+        // combining marks join the character before them. Before a space it
+        // is refused like any other ASCII character.
+        for label in [
+            "$x \u{600}α$",
+            "$\u{600}α + x$",
+            "$e\u{301} + α$",
+            "\u{600}# text $x$ \u{600}\"",
+            "$\"µm\"$ / $α + β$",
+        ] {
+            assert!(typst_math_allowed(label), "should allow {label:?}");
         }
     }
 

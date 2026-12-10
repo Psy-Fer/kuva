@@ -1693,6 +1693,7 @@ dependencies = [
  "typst-library",
  "typst-render",
  "typst-svg",
+ "unicode-segmentation",
  "usvg 0.47.0",
 ]
 

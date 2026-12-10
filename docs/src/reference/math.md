@@ -153,9 +153,16 @@ instead of being typeset (with a one-time warning) when its math contains
 Typst code (`#`), `std` (anywhere outside quoted text, even inside a longer
 word), a named argument (any `:` after a `(`,
 such as `mat(gap: 2em, ...)`) or a comment, or when the whole label is longer
-than 1024 bytes. Quoted text such as `"SNR"` is fine. The same rule applies to
-the `.typ` documents `TypstBackend` writes (below), since whoever compiles one
-would run that code.
+than 1024 bytes. Quoted text such as `"SNR"` is fine. Typst reads a character
+that joins the next one into a grapheme cluster (Unicode Prepend characters
+such as U+0600) together with that next character, which would hide a quote
+or the closing `$` from Typst, so math in which any ASCII character (or the
+closing `$`) follows such a character is refused too. With `typst-math`, math
+that passes these checks is also parsed with Typst's own parser and refused if
+it is not one well-formed equation or contains code, a named argument or
+`std`. The same rules apply to the `.typ` documents `TypstBackend` writes
+(below), since whoever compiles one would run that code; without `typst-math`
+there is no Typst parser to ask, so only the first checks apply there.
 
 Typst recurses once per level of nesting, so one `$...$` region may also hold
 at most 64 brackets, fractions (`/`), scripts (`^`, `_`), roots, factorials
