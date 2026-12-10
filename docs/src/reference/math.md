@@ -174,6 +174,17 @@ doesn't depend on the stack size of the thread that renders the plot. Where
 threads can't be started (wasm32 without threads), it compiles on the calling
 thread.
 
+**Compiled labels are cached, up to a limit.** Each typeset label is kept so
+a label drawn again (a repeated tick label, the same title on every page of a
+PDF) isn't compiled again. The SVG cache holds at most 4096 labels and 16 MiB,
+and the PNG cache at most 4096 labels and 64 MiB of pixels; past either limit
+the oldest labels are dropped and compiled again if they come back. Labels
+refused by the checks above are not cached. The one-time warning remembers a
+64-bit hash of up to 4096 labels; after that it starts over, so a long-running
+program can repeat a warning for a label it has warned about before. The
+limits are `MAX_MATH_CACHE_ENTRIES`, `MAX_MATH_SVG_CACHE_BYTES`,
+`MAX_MATH_PIXMAP_CACHE_BYTES` and `MAX_WARNED_LABELS` in `kuva::render::math`.
+
 ### Math in TextPlot bodies
 
 `$...$` inside a markdown `TextPlot` body is spliced into the wrapped

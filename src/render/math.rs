@@ -658,27 +658,116 @@ mod typst_tier {
         pub baseline_offset_px: f64,
     }
 
+    /// Most entries each math cache keeps. Past this, or past its byte
+    /// budget, the oldest entries are dropped.
+    pub const MAX_MATH_CACHE_ENTRIES: usize = 4096;
+    /// Bytes of SVG markup and keys the SVG math cache keeps.
+    pub const MAX_MATH_SVG_CACHE_BYTES: usize = 16 << 20;
+    /// Bytes of RGBA pixels and keys the PNG math cache keeps. One label's
+    /// image can be up to 64 MiB ([`MAX_MATH_PIXMAP_PIXELS`]), so a single
+    /// large label can fill it.
+    pub const MAX_MATH_PIXMAP_CACHE_BYTES: usize = 64 << 20;
+    /// Distinct refused or failing labels remembered so each warns once.
+    /// When the set is full it is emptied, and those labels can warn again.
+    pub const MAX_WARNED_LABELS: usize = 4096;
+
+    /// A memo with a cap on entries and on bytes. When either is passed the
+    /// oldest entries are dropped first, in insertion order. An entry larger
+    /// than the whole byte budget is not stored.
+    struct Memo<K, V> {
+        map: std::collections::HashMap<K, (V, usize)>,
+        order: std::collections::VecDeque<K>,
+        bytes: usize,
+        max_entries: usize,
+        max_bytes: usize,
+    }
+
+    impl<K: std::hash::Hash + Eq + Clone, V: Clone> Memo<K, V> {
+        fn new(max_entries: usize, max_bytes: usize) -> Self {
+            Memo {
+                map: std::collections::HashMap::new(),
+                order: std::collections::VecDeque::new(),
+                bytes: 0,
+                max_entries,
+                max_bytes,
+            }
+        }
+
+        fn get(&self, key: &K) -> Option<V> {
+            self.map.get(key).map(|(v, _)| v.clone())
+        }
+
+        fn insert(&mut self, key: K, value: V, bytes: usize) {
+            if bytes > self.max_bytes || self.map.contains_key(&key) {
+                return;
+            }
+            while self.map.len() >= self.max_entries || self.bytes + bytes > self.max_bytes {
+                let Some(old) = self.order.pop_front() else {
+                    break;
+                };
+                if let Some((_, b)) = self.map.remove(&old) {
+                    self.bytes -= b;
+                }
+            }
+            self.order.push_back(key.clone());
+            self.map.insert(key, (value, bytes));
+            self.bytes += bytes;
+        }
+    }
+
+    type SvgKey = (String, u64, Option<String>);
+    type PixmapKey = (String, u64, Option<String>, u32);
+
+    fn svg_cache() -> &'static Mutex<Memo<SvgKey, Option<MathSvg>>> {
+        static CACHE: OnceLock<Mutex<Memo<SvgKey, Option<MathSvg>>>> = OnceLock::new();
+        CACHE
+            .get_or_init(|| Mutex::new(Memo::new(MAX_MATH_CACHE_ENTRIES, MAX_MATH_SVG_CACHE_BYTES)))
+    }
+
+    fn pixmap_cache() -> &'static Mutex<Memo<PixmapKey, Option<MathPixmap>>> {
+        static CACHE: OnceLock<Mutex<Memo<PixmapKey, Option<MathPixmap>>>> = OnceLock::new();
+        CACHE.get_or_init(|| {
+            Mutex::new(Memo::new(
+                MAX_MATH_CACHE_ENTRIES,
+                MAX_MATH_PIXMAP_CACHE_BYTES,
+            ))
+        })
+    }
+
+    fn warned() -> &'static Mutex<std::collections::HashSet<u64>> {
+        static SEEN: OnceLock<Mutex<std::collections::HashSet<u64>>> = OnceLock::new();
+        SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+    }
+
+    /// Bytes a cache entry is counted as: the label, the colour, and the
+    /// value's own heap data, plus a fixed allowance for the rest.
+    fn entry_bytes(label: &str, color: &Option<String>, value_heap: usize) -> usize {
+        label.len() + color.as_ref().map_or(0, String::len) + value_heap + 128
+    }
+
     /// Render the whole label (text + `$...$`) to an SVG fragment. `None` on
     /// compile failure (caller falls back to the lookup tier + warns).
     ///
     /// Results are memoized per process: TextPlot body splicing needs each
     /// fragment twice (once for wrapping metrics, once for drawing), and
-    /// axis labels repeat across re-renders. The set of distinct
-    /// (label, size, color) keys in a process is small — one per unique
-    /// math label — so the map is unbounded by design.
+    /// axis labels repeat across re-renders. The memo is capped at
+    /// [`MAX_MATH_CACHE_ENTRIES`] entries and [`MAX_MATH_SVG_CACHE_BYTES`]
+    /// bytes, so a long-running program that draws many distinct labels
+    /// keeps a bounded amount. Labels refused by [`typst_math_allowed`] are
+    /// not stored at all.
     pub fn render_label_svg(label: &str, size_pt: f64, color: Option<&Color>) -> Option<MathSvg> {
-        type Key = (String, u64, Option<String>);
-        static CACHE: OnceLock<Mutex<std::collections::HashMap<Key, Option<MathSvg>>>> =
-            OnceLock::new();
-        let key: Key = (
+        if refused(label) {
+            return None;
+        }
+        let key: SvgKey = (
             label.to_string(),
             size_pt.to_bits(),
             color.map(|c| c.to_svg_string()),
         );
-        let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        let cache = svg_cache();
         if let Ok(map) = cache.lock() {
             if let Some(hit) = map.get(&key) {
-                return hit.clone();
+                return hit;
             }
         }
         let result = (|| {
@@ -693,7 +782,9 @@ mod typst_tier {
             })
         })();
         if let Ok(mut map) = cache.lock() {
-            map.insert(key, result.clone());
+            let heap = result.as_ref().map_or(0, |m| m.inner_svg.len());
+            let bytes = entry_bytes(label, &key.2, heap);
+            map.insert(key, result.clone(), bytes);
         }
         result
     }
@@ -705,29 +796,28 @@ mod typst_tier {
     /// The raster backend compiles a label once per `DrawText` primitive, so
     /// a label repeated across panels of a `Figure`, across the pages of a
     /// multi-page PDF, or simply twice in one scene would otherwise pay a
-    /// full Typst compile each time. Entries hold the decoded RGBA buffer, so
-    /// this map is heavier per entry than the SVG one; it stays bounded by
-    /// the number of distinct (label, size, color, scale) keys, which is one
-    /// per unique math label per output scale.
+    /// full Typst compile each time. Entries hold the decoded RGBA buffer,
+    /// so this memo has its own budget, [`MAX_MATH_PIXMAP_CACHE_BYTES`], as
+    /// well as [`MAX_MATH_CACHE_ENTRIES`].
     pub fn render_label_pixmap(
         label: &str,
         size_pt: f64,
         color: Option<&Color>,
         pixels_per_pt: f32,
     ) -> Option<MathPixmap> {
-        type Key = (String, u64, Option<String>, u32);
-        static CACHE: OnceLock<Mutex<std::collections::HashMap<Key, Option<MathPixmap>>>> =
-            OnceLock::new();
-        let key: Key = (
+        if refused(label) {
+            return None;
+        }
+        let key: PixmapKey = (
             label.to_string(),
             size_pt.to_bits(),
             color.map(|c| c.to_svg_string()),
             pixels_per_pt.to_bits(),
         );
-        let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        let cache = pixmap_cache();
         if let Ok(map) = cache.lock() {
             if let Some(hit) = map.get(&key) {
-                return hit.clone();
+                return hit;
             }
         }
         let result = (|| {
@@ -760,7 +850,9 @@ mod typst_tier {
             })
         })();
         if let Ok(mut map) = cache.lock() {
-            map.insert(key, result.clone());
+            let heap = result.as_ref().map_or(0, |m| m.rgba.len());
+            let bytes = entry_bytes(label, &key.2, heap);
+            map.insert(key, result.clone(), bytes);
         }
         result
     }
@@ -812,17 +904,25 @@ mod typst_tier {
         })
     }
 
-    fn compile(label: &str, size_pt: f64, color: Option<&Color>) -> Option<PagedDocument> {
-        if !typst_math_allowed(label) {
-            if warn_once(label) {
-                eprintln!(
-                    "kuva: not typesetting math in label {label:?}: labels may not use \
-                     Typst code (`#`), `std`, named arguments or comments, or be longer \
-                     than {MAX_TYPST_LABEL_BYTES} bytes. Falling back to plain Unicode."
-                );
-            }
-            return None;
+    /// Is the label refused by [`typst_math_allowed`]? Warns the first time.
+    /// Checked before a cache key is built, so refused labels are never
+    /// stored.
+    fn refused(label: &str) -> bool {
+        if typst_math_allowed(label) {
+            return false;
         }
+        if warn_once(label) {
+            eprintln!(
+                "kuva: not typesetting math in label {label:?}: labels may not use \
+                 Typst code (`#`), `std`, named arguments or comments, or be longer \
+                 than {MAX_TYPST_LABEL_BYTES} bytes. Falling back to plain Unicode."
+            );
+        }
+        true
+    }
+
+    /// Compile a label that [`refused`] has already passed.
+    fn compile(label: &str, size_pt: f64, color: Option<&Color>) -> Option<PagedDocument> {
         let source = build_source(label, size_pt, color);
         match compile_on_own_stack(source) {
             Ok(doc) => {
@@ -927,14 +1027,23 @@ mod typst_tier {
         full[open_end..close].replace("xlink:href", "href")
     }
 
-    /// Returns `true` the first time a given expression is seen, so each
-    /// distinct failing label warns at most once per process (not globally
-    /// once). The set is small in practice — one entry per unique bad label.
-    fn warn_once(key: &str) -> bool {
-        static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
-        let seen = SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    /// Returns `true` the first time a given label is seen, so each distinct
+    /// failing label warns once. Only a 64-bit hash of the label is kept, and
+    /// at most [`MAX_WARNED_LABELS`] of them: when the set is full it is
+    /// emptied, so a label seen before can warn again. A hash collision
+    /// means a label doesn't warn.
+    fn warn_once(label: &str) -> bool {
+        use std::hash::{Hash, Hasher};
+        let seen = warned();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        label.hash(&mut h);
         match seen.lock() {
-            Ok(mut set) => set.insert(key.to_string()),
+            Ok(mut set) => {
+                if set.len() >= MAX_WARNED_LABELS {
+                    set.clear();
+                }
+                set.insert(h.finish())
+            }
             Err(_) => true,
         }
     }
@@ -1223,11 +1332,114 @@ mod typst_tier {
             }
         }
     }
+
+    /// Finding 01FuLd6v: the math caches and the warned-label set stay within
+    /// fixed budgets however many distinct labels a process draws, and
+    /// refused labels are not stored.
+    #[cfg(test)]
+    mod cache_tests {
+        use super::*;
+
+        #[test]
+        fn the_memo_drops_its_oldest_entries_past_the_entry_cap() {
+            let mut m = Memo::new(3, 1000);
+            for i in 0..5 {
+                m.insert(i, i * 10, 1);
+            }
+            assert_eq!(m.map.len(), 3);
+            assert_eq!(m.get(&0), None);
+            assert_eq!(m.get(&1), None);
+            assert_eq!(m.get(&2), Some(20));
+            assert_eq!(m.get(&4), Some(40));
+            assert_eq!(m.bytes, 3);
+        }
+
+        #[test]
+        fn the_memo_drops_its_oldest_entries_past_the_byte_cap() {
+            let mut m = Memo::new(100, 10);
+            m.insert("a", 1, 4);
+            m.insert("b", 2, 4);
+            m.insert("c", 3, 4);
+            assert_eq!(m.get(&"a"), None);
+            assert_eq!(m.get(&"b"), Some(2));
+            assert_eq!(m.get(&"c"), Some(3));
+            assert_eq!(m.bytes, 8);
+            // Larger than the whole budget: not stored, nothing dropped.
+            m.insert("d", 4, 11);
+            assert_eq!(m.get(&"d"), None);
+            assert_eq!(m.bytes, 8);
+            // Repeating a key keeps the first value and the byte count.
+            m.insert("c", 9, 4);
+            assert_eq!(m.get(&"c"), Some(3));
+            assert_eq!(m.bytes, 8);
+            assert_eq!(m.order.len(), m.map.len());
+        }
+
+        #[test]
+        fn refused_labels_are_not_cached() {
+            let long = format!("${}$", "x".repeat(4 * MAX_TYPST_LABEL_BYTES));
+            for label in [long.as_str(), "$#panic()$ refused-label-cache-test"] {
+                assert!(!typst_math_allowed(label));
+                assert!(render_label_svg(label, 12.0, None).is_none());
+                assert!(render_label_pixmap(label, 12.0, None, 1.0).is_none());
+                let svg = svg_cache().lock().unwrap();
+                assert!(svg.map.keys().all(|k| k.0 != label));
+                drop(svg);
+                let png = pixmap_cache().lock().unwrap();
+                assert!(png.map.keys().all(|k| k.0 != label));
+            }
+        }
+
+        /// Draws more distinct labels than the entry cap, and checks both
+        /// caches stay within their caps, along with the newest label.
+        #[test]
+        fn many_distinct_labels_stay_within_the_cache_budgets() {
+            let n = MAX_MATH_CACHE_ENTRIES + 50;
+            for i in 0..n {
+                // A size no other test uses, so these keys are this test's own.
+                let label = format!("${i}$ cache-budget-test");
+                assert!(render_label_svg(&label, 12.75, None).is_some());
+            }
+            let svg = svg_cache().lock().unwrap();
+            assert!(svg.map.len() <= MAX_MATH_CACHE_ENTRIES);
+            assert!(svg.bytes <= MAX_MATH_SVG_CACHE_BYTES);
+            assert_eq!(svg.order.len(), svg.map.len());
+            let newest = (
+                format!("${}$ cache-budget-test", n - 1),
+                12.75f64.to_bits(),
+                None,
+            );
+            let oldest = (
+                "$0$ cache-budget-test".to_string(),
+                12.75f64.to_bits(),
+                None,
+            );
+            assert!(svg.map.contains_key(&newest));
+            assert!(!svg.map.contains_key(&oldest));
+            drop(svg);
+            let png = pixmap_cache().lock().unwrap();
+            assert!(png.map.len() <= MAX_MATH_CACHE_ENTRIES);
+            assert!(png.bytes <= MAX_MATH_PIXMAP_CACHE_BYTES);
+        }
+
+        #[test]
+        fn the_warned_set_keeps_hashes_and_stays_within_its_cap() {
+            let first = format!("warn-cap-test {}", "y".repeat(100_000));
+            assert!(warn_once(&first));
+            assert!(!warn_once(&first));
+            for i in 0..MAX_WARNED_LABELS + 10 {
+                warn_once(&format!("warn-cap-test {i}"));
+                assert!(warned().lock().unwrap().len() <= MAX_WARNED_LABELS);
+            }
+        }
+    }
 }
 
 #[cfg(feature = "typst-math")]
 pub use typst_tier::{
-    render_label_pixmap, render_label_svg, MathPixmap, MathSvg, MAX_MATH_PIXMAP_PIXELS,
+    render_label_pixmap, render_label_svg, MathPixmap, MathSvg, MAX_MATH_CACHE_ENTRIES,
+    MAX_MATH_PIXMAP_CACHE_BYTES, MAX_MATH_PIXMAP_PIXELS, MAX_MATH_SVG_CACHE_BYTES,
+    MAX_WARNED_LABELS,
 };
 
 /// Margin baked into every typeset fragment, in em (× the label's font
