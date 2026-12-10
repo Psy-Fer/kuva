@@ -39,7 +39,7 @@ pub struct PolarArgs {
     pub r_min: Option<f64>,
 
     /// Angular divisions for grid spokes (default: 12 = every 30°, at most 1,000).
-    #[arg(long, default_value_t = 12, value_parser = crate::layout_args::count_in::<0, { kuva::render::render_utils::MAX_COUNT_OPTION }>)]
+    #[arg(long, default_value_t = 12, value_parser = crate::layout_args::count_in::<0, { kuva::plot::MAX_COUNT_OPTION }>)]
     pub theta_divisions: usize,
 
     /// Where θ=0 appears on canvas, degrees CW from north. Default 0 = north.

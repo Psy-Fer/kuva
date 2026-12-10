@@ -1,4 +1,4 @@
-use crate::render::render_utils::MAX_COUNT_OPTION;
+use crate::plot::MAX_COUNT_OPTION;
 use std::sync::Arc;
 
 use crate::plot::bar::BarPlot;

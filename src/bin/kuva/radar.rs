@@ -42,7 +42,7 @@ pub struct RadarArgs {
     pub max: Option<f64>,
 
     /// Number of concentric grid rings (default: 5, at most 1,000).
-    #[arg(long, default_value_t = 5, value_parser = crate::layout_args::count_in::<0, { kuva::render::render_utils::MAX_COUNT_OPTION }>)]
+    #[arg(long, default_value_t = 5, value_parser = crate::layout_args::count_in::<0, { kuva::plot::MAX_COUNT_OPTION }>)]
     pub grid_lines: usize,
 
     /// Normalise each axis independently to [0, 1].

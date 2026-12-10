@@ -25,7 +25,7 @@ pub struct ContourArgs {
     pub z: Option<ColSpec>,
 
     /// Number of contour levels (default: 8, at most 1,000).
-    #[arg(long, default_value_t = 8, value_parser = crate::layout_args::count_in::<1, { kuva::render::render_utils::MAX_COUNT_OPTION }>)]
+    #[arg(long, default_value_t = 8, value_parser = crate::layout_args::count_in::<1, { kuva::plot::MAX_COUNT_OPTION }>)]
     pub levels: usize,
 
     /// Fill between contour levels with color.

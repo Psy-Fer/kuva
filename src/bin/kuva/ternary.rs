@@ -45,7 +45,7 @@ pub struct TernaryArgs {
     pub normalize: bool,
 
     /// Number of grid lines per axis (default: 5, at most 1,000).
-    #[arg(long, default_value_t = 5, value_parser = crate::layout_args::count_in::<0, { kuva::render::render_utils::MAX_COUNT_OPTION }>)]
+    #[arg(long, default_value_t = 5, value_parser = crate::layout_args::count_in::<0, { kuva::plot::MAX_COUNT_OPTION }>)]
     pub grid_lines: usize,
 
     /// Show legend.

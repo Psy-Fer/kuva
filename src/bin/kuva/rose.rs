@@ -53,7 +53,7 @@ pub struct RoseArgs {
     pub no_grid: bool,
 
     /// Number of concentric grid rings (default: 4, at most 1,000).
-    #[arg(long, value_parser = crate::layout_args::count_in::<0, { kuva::render::render_utils::MAX_COUNT_OPTION }>)]
+    #[arg(long, value_parser = crate::layout_args::count_in::<0, { kuva::plot::MAX_COUNT_OPTION }>)]
     pub grid_lines: Option<usize>,
 
     /// Hide sector labels.

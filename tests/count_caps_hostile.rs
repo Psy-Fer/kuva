@@ -8,12 +8,12 @@ mod hostile;
 
 use kuva::plot::histogram::MAX_BINS;
 use kuva::plot::histogram2d::MAX_CELLS;
+use kuva::plot::MAX_COUNT_OPTION;
 use kuva::plot::{
     ContourPlot, HexbinPlot, Histogram, Histogram2D, HorizonPlot, JointPlot, PolarPlot,
     Quiver3DPlot, RadarPlot, RosePlot, Scatter3DPlot, Surface3DPlot, TernaryPlot, WafflePlot,
 };
 use kuva::render::render::{render_multiple, Scene};
-use kuva::render::render_utils::MAX_COUNT_OPTION;
 use kuva::render::{layout::Layout, plots::Plot};
 
 fn scene(plot: Plot) -> Scene {

@@ -136,7 +136,7 @@ impl Box3DConfig {
         self
     }
     /// Set the number of grid and tick divisions per axis.
-    /// At most [`MAX_COUNT_OPTION`](crate::render::render_utils::MAX_COUNT_OPTION)
+    /// At most [`MAX_COUNT_OPTION`](crate::plot::MAX_COUNT_OPTION)
     /// (1,000) are drawn; a larger count adds a `count.capped` warning.
     pub fn with_grid_lines(mut self, n: usize) -> Self {
         self.grid_lines = n;

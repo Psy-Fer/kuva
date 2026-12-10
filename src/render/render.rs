@@ -728,10 +728,10 @@ fn apply_theme(scene: &mut Scene, theme: &Theme) {
     scene.text_color = Some(theme.text_color.clone());
 }
 
-/// `n` limited to [`render_utils::MAX_COUNT_OPTION`], with a `count.capped`
+/// `n` limited to [`crate::plot::MAX_COUNT_OPTION`], with a `count.capped`
 /// warning naming `what` when it is over.
 fn capped_count(scene: &mut Scene, what: &str, n: usize) -> usize {
-    let max = render_utils::MAX_COUNT_OPTION;
+    let max = crate::plot::MAX_COUNT_OPTION;
     if n > max {
         scene.warn(
             "count.capped",

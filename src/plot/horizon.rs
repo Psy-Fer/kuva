@@ -137,7 +137,7 @@ impl HorizonPlot {
     }
 
     /// Set the number of color bands. Default: 3. At most
-    /// [`MAX_COUNT_OPTION`](crate::render::render_utils::MAX_COUNT_OPTION)
+    /// [`MAX_COUNT_OPTION`](crate::plot::MAX_COUNT_OPTION)
     /// (1,000) are drawn; a larger count adds a `count.capped` warning.
     pub fn with_n_bands(mut self, n: usize) -> Self {
         self.n_bands = n.max(1);
@@ -185,11 +185,10 @@ impl HorizonPlot {
     }
 
     /// Bands drawn per row: `n_bands`, at most
-    /// [`MAX_COUNT_OPTION`](crate::render::render_utils::MAX_COUNT_OPTION).
+    /// [`MAX_COUNT_OPTION`](crate::plot::MAX_COUNT_OPTION).
     /// Each band is one pass over every point of a series.
     pub fn drawn_bands(&self) -> usize {
-        self.n_bands
-            .min(crate::render::render_utils::MAX_COUNT_OPTION)
+        self.n_bands.min(crate::plot::MAX_COUNT_OPTION)
     }
 
     /// Number of series.
