@@ -57,6 +57,10 @@ pub struct Spec {
     /// With `square`: composite glyphs numbered from 2, each listing the glyphs
     /// it is built from. `advances` must have an entry for each.
     pub composites: Vec<Vec<u16>>,
+    /// Writes one component record of a composite glyph: the part's glyph id
+    /// and whether it is the glyph's last part. Must write an even number of
+    /// bytes (the short `loca` stores offsets / 2).
+    pub component_record: fn(part: u16, last: bool) -> Vec<u8>,
     /// Copies of the family-name record added to the `name` table, all
     /// pointing at the same string.
     pub extra_family_records: u16,
@@ -71,9 +75,121 @@ impl Default for Spec {
             name_padding: 0,
             square: None,
             composites: Vec::new(),
+            component_record: xy_offset_record,
             extra_family_records: 0,
         }
     }
+}
+
+/// The usual component record: byte x/y offsets of zero, more components
+/// unless last.
+pub fn xy_offset_record(part: u16, last: bool) -> Vec<u8> {
+    let more = if last { 0 } else { 0x0020 };
+    let mut r = Vec::new();
+    r.extend(be16(0x0002 | more));
+    r.extend(be16(part));
+    r.extend([0, 0]); // x and y offsets
+    r
+}
+
+/// A component record with ARGS_ARE_XY_VALUES (0x0002) clear and no argument
+/// bytes: 4 bytes, as ttf-parser reads it. read-fonts reads two argument
+/// bytes after the glyph id, which here are the next record's flags, so it
+/// reads the next record's glyph id as flags and its flags as a glyph id.
+pub fn point_match_record(part: u16, last: bool) -> Vec<u8> {
+    let more = if last { 0 } else { 0x0020 };
+    let mut r = Vec::new();
+    r.extend(be16(more));
+    r.extend(be16(part));
+    r
+}
+
+/// A component record with ARGS_ARE_XY_VALUES (0x0002) clear and two zero
+/// argument bytes: 6 bytes, as read-fonts reads it. ttf-parser reads no
+/// argument bytes, so it takes the zeros as flags with no more components,
+/// and the next record's flags as a glyph id.
+pub fn point_args_record(part: u16, last: bool) -> Vec<u8> {
+    let mut r = point_match_record(part, last);
+    r.extend([0, 0]);
+    r
+}
+
+/// A component record with the scale (0x0008) and 2x2 (0x0080) flags both
+/// set, 14 bytes as ttf-parser reads it (2x2 first). read-fonts tests the
+/// scale flag first and reads 8 bytes, then takes the 2x2's second value
+/// (zero: no more components) as flags and its third (255) as a glyph id.
+pub fn two_scale_record(part: u16, last: bool) -> Vec<u8> {
+    let more = if last { 0 } else { 0x0020 };
+    let mut r = Vec::new();
+    r.extend(be16(0x0002 | 0x0008 | 0x0080 | more));
+    r.extend(be16(part));
+    r.extend([0, 0]); // x and y offsets
+    for v in [0x4000, 0, 0x00FF, 0x4000] {
+        r.extend(be16(v)); // 2x2 transform, F2Dot14
+    }
+    r
+}
+
+/// A component record pointing at glyph 0xFFFF, which no font has (the
+/// glyph count is 16 bits, so the last id is at most 0xFFFE): it adds
+/// nothing to the outline.
+pub fn out_of_range_record(_part: u16, last: bool) -> Vec<u8> {
+    xy_offset_record(0xFFFF, last)
+}
+
+/// The table records of a font's directory: (record offset, tag).
+pub fn table_records(font: &[u8]) -> Vec<(usize, [u8; 4])> {
+    let n = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    (0..n)
+        .map(|i| {
+            let at = 12 + 16 * i;
+            (at, font[at..at + 4].try_into().unwrap())
+        })
+        .collect()
+}
+
+/// `font` with the record for `tag` moved to the end of the table
+/// directory, so the directory is no longer sorted by tag. The tables stay
+/// where they are.
+pub fn move_record_to_end(font: &[u8], tag: &[u8; 4]) -> Vec<u8> {
+    let records = table_records(font);
+    let (at, _) = *records.iter().find(|(_, t)| t == tag).expect("tag");
+    let end = 12 + 16 * records.len();
+    let mut out = font.to_vec();
+    let record = font[at..at + 16].to_vec();
+    out.copy_within(at + 16..end, at);
+    out[end - 16..end].copy_from_slice(&record);
+    out
+}
+
+/// Where the table `tag` starts in `font`.
+pub fn table_offset(font: &[u8], tag: &[u8; 4]) -> usize {
+    let (at, _) = *table_records(font)
+        .iter()
+        .find(|(_, t)| t == tag)
+        .expect("tag");
+    u32::from_be_bytes(font[at + 8..at + 12].try_into().unwrap()) as usize
+}
+
+/// `font` (from [`font_spec`], short `loca`, composite glyph 2) with every
+/// even glyph from 2 up pointing at glyph 2's data, and every odd one empty
+/// (its range runs backwards). The glyph ranges overlap, which the OpenType
+/// spec forbids but parsers accept.
+pub fn overlap_glyph_2(font: &[u8]) -> Vec<u8> {
+    let loca = table_offset(font, b"loca");
+    let n = usize::from(u16::from_be_bytes(
+        font[table_offset(font, b"maxp") + 4..][..2]
+            .try_into()
+            .unwrap(),
+    ));
+    let entry = |out: &[u8], i: usize| [out[loca + 2 * i], out[loca + 2 * i + 1]];
+    let mut out = font.to_vec();
+    let (start, end) = (entry(&out, 2), entry(&out, 3));
+    for i in 4..=n {
+        let v = if i % 2 == 0 { start } else { end };
+        out[loca + 2 * i..loca + 2 * i + 2].copy_from_slice(&v);
+    }
+    out
 }
 
 /// A font built from `spec`.
@@ -166,11 +282,7 @@ pub fn font_spec(family: &str, cmap: Vec<u8>, spec: &Spec) -> Vec<u8> {
                 glyph.extend(v.to_be_bytes()); // bounding box
             }
             for (i, &part) in parts.iter().enumerate() {
-                // Byte offsets that are x/y values, more components unless last.
-                let more = if i + 1 < parts.len() { 0x0020 } else { 0 };
-                glyph.extend(be16(0x0002 | more));
-                glyph.extend(be16(part));
-                glyph.extend([0, 0]); // x and y offsets
+                glyph.extend((spec.component_record)(part, i + 1 == parts.len()));
             }
             loca.extend(be16((glyph.len() / 2) as u16));
         }

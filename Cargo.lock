@@ -1682,6 +1682,7 @@ dependencies = [
  "image 0.24.9",
  "krilla",
  "krilla-svg",
+ "libc",
  "parquet",
  "png 0.18.1",
  "rand 0.9.5",

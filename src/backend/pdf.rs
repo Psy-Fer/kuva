@@ -172,7 +172,10 @@ impl PdfBackend {
     /// and the PDF draws the face layout measured.
     ///
     /// Building it scans the system fonts, so it is built once per process and
-    /// reused until another font is registered.
+    /// reused until another font is registered. It is built without holding
+    /// the cache lock, so a build stuck reading a font file doesn't stop other
+    /// threads from using a database that is already built; threads that find
+    /// none (or an outdated one) build their own, and the newest is kept.
     pub(crate) fn fontdb() -> Arc<usvg::fontdb::Database> {
         static CACHE: std::sync::Mutex<Option<(u64, Arc<usvg::fontdb::Database>)>> =
             std::sync::Mutex::new(None);
@@ -180,16 +183,24 @@ impl PdfBackend {
         let generation = crate::fonts::generation();
         #[cfg(not(feature = "custom_fonts"))]
         let generation = 0;
-        let mut cache = CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((built_at, db)) = cache.as_ref() {
+        let lock = || {
+            CACHE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if let Some((built_at, db)) = lock().as_ref() {
             if *built_at == generation {
                 return Arc::clone(db);
             }
         }
         let db = Self::build_fontdb();
-        *cache = Some((generation, Arc::clone(&db)));
+        let mut cache = lock();
+        if cache
+            .as_ref()
+            .is_none_or(|(built_at, _)| *built_at < generation)
+        {
+            *cache = Some((generation, Arc::clone(&db)));
+        }
         db
     }
 

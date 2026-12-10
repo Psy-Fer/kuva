@@ -43,6 +43,10 @@ pub struct FontInfo {
 pub(crate) struct FontFile {
     disk: Option<OnDisk>,
     bytes: OnceLock<Option<Arc<[u8]>>>,
+    /// Steps left for [`glyph_components_ok`] across all faces of this file,
+    /// so a collection whose faces share one `glyf` table is not checked
+    /// once per face without limit.
+    check_steps: std::sync::Mutex<u64>,
 }
 
 /// What registration saw of a font file, checked again when it is read in full.
@@ -87,6 +91,7 @@ impl FontFile {
         FontFile {
             disk: None,
             bytes: OnceLock::from(Some(bytes)),
+            check_steps: std::sync::Mutex::new(MAX_GLYPH_CHECK_STEPS),
         }
     }
 
@@ -94,6 +99,7 @@ impl FontFile {
         FontFile {
             disk: Some(OnDisk { path, stamp, infos }),
             bytes: OnceLock::new(),
+            check_steps: std::sync::Mutex::new(MAX_GLYPH_CHECK_STEPS),
         }
     }
 
@@ -129,12 +135,11 @@ impl OnDisk {
     fn read(&self) -> Result<Vec<u8>, String> {
         use std::io::Read;
         let changed = || "changed after it was registered".to_string();
-        let file =
-            std::fs::File::open(&self.path).map_err(|e| format!("could not be read ({e})"))?;
+        let file = open_nonblocking(&self.path).map_err(|e| format!("could not be read ({e})"))?;
         let meta = file
             .metadata()
             .map_err(|e| format!("could not be read ({e})"))?;
-        if FileStamp::of(&meta) != self.stamp {
+        if !meta.is_file() || FileStamp::of(&meta) != self.stamp {
             return Err(changed());
         }
         // The length was checked against MAX_FONT_FILE_BYTES at registration.
@@ -150,6 +155,34 @@ impl OnDisk {
             _ => Err(changed()),
         }
     }
+}
+
+/// Open `path` for reading. On Unix the open uses `O_NONBLOCK`, so a path that
+/// names a FIFO with no writer returns at once instead of waiting for one
+/// (reads from a regular file ignore the flag). Callers check that the opened
+/// handle is a regular file before reading it.
+fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    options.open(path)
+}
+
+/// [`open_nonblocking`], refusing anything but a regular file (a FIFO, a
+/// device such as `/dev/zero`, a directory).
+fn open_regular_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = open_nonblocking(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
 }
 
 /// A registered face: what it is, its file (for the PNG and PDF backends and SVG
@@ -196,11 +229,23 @@ impl Face {
             let Ok(face) = ttf_parser::Face::parse(bytes, self.index) else {
                 return true;
             };
-            if !glyph_components_ok(&face) {
+            // The checks below look tables up by binary search, while
+            // ttf-parser's `Face::parse` (used by the PNG rasteriser and the
+            // PDF backend's font database) keeps the last record for each tag.
+            // They find the same tables only in a sorted directory.
+            let refusal = if !directory_sorted(face.raw_face()) {
+                Some("has a table directory that is not sorted by tag".to_string())
+            } else {
+                let mut steps = self
+                    .file
+                    .check_steps
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                glyph_components_ok(&face, &mut steps).err()
+            };
+            if let Some(reason) = refusal {
                 eprintln!(
-                    "kuva: warning: font family {:?} has a glyph built from more than \
-                     {MAX_GLYPH_COMPONENTS} component outlines (or one that uses itself); \
-                     its text is drawn in DejaVu Sans",
+                    "kuva: warning: font family {:?} {reason}; its text is drawn in DejaVu Sans",
                     self.info.family
                 );
                 return false;
@@ -425,7 +470,7 @@ pub fn register_font_file(path: impl AsRef<Path>) -> Result<Vec<FontInfo>, FontE
         path: path.to_path_buf(),
         source,
     };
-    let file = std::fs::File::open(path).map_err(io_err)?;
+    let file = open_regular_file(path).map_err(io_err)?;
     let meta = file.metadata().map_err(io_err)?;
     if meta.len() > MAX_FONT_FILE_BYTES {
         return Err(FontError::Parse {
@@ -450,7 +495,7 @@ pub fn register_font_file(path: impl AsRef<Path>) -> Result<Vec<FontInfo>, FontE
     let mut bytes = Vec::new();
     {
         use std::io::Read;
-        std::fs::File::open(path)
+        open_regular_file(path)
             .and_then(|f| f.take(MAX_FONT_FILE_BYTES + 1).read_to_end(&mut bytes))
             .map_err(io_err)?;
     }
@@ -841,6 +886,14 @@ pub const MAX_NAME_RECORD_BYTES: usize = 4 << 20;
 /// or one that uses itself, draws as the bundled DejaVu Sans.
 pub const MAX_GLYPH_COMPONENTS: u64 = 1024;
 
+/// Most steps the composite glyph check ([`MAX_GLYPH_COMPONENTS`]) may take
+/// for one font file: one per glyph and one per component record, counted
+/// across every face of a collection. A large font takes a few hundred
+/// thousand. A file over this (a `loca` table can point tens of thousands of
+/// glyphs at the same run of component records) draws as the bundled DejaVu
+/// Sans, and so do the faces of a collection checked after the budget ran out.
+pub const MAX_GLYPH_CHECK_STEPS: u64 = 1 << 26;
+
 /// Most codepoint lookups a registered face's `cmap` may ask for when the PNG
 /// backend loads it. fontdue visits every codepoint each subtable claims,
 /// through every encoding record, and looks each one up; a lookup in a format
@@ -985,11 +1038,6 @@ fn family_name(face: &ttf_parser::Face) -> Option<String> {
     None
 }
 
-/// Does every glyph of a TrueType face expand to at most
-/// [`MAX_GLYPH_COMPONENTS`] outlines, with no glyph using itself? Each glyph's
-/// expansion is counted once from its parts' counts, so this costs time linear
-/// in the size of the `glyf` table however the glyphs nest. Faces without a
-/// `glyf` table (CFF outlines) pass: their charstrings are not checked.
 /// The codepoint lookups fontdue makes when it loads a face with this raw
 /// `cmap` table: for each encoding record, the codes ttf-parser's `codepoints`
 /// visits in its subtable, times the groups scanned per lookup for format 13.
@@ -1052,14 +1100,35 @@ fn cmap_lookups(cmap: &[u8]) -> u64 {
     total
 }
 
-fn glyph_components_ok(face: &ttf_parser::Face) -> bool {
+/// Does every glyph of a TrueType face expand to at most
+/// [`MAX_GLYPH_COMPONENTS`] outlines, with no glyph using itself? Each glyph's
+/// expansion is counted once from its parts' counts, and each glyph may have
+/// at most [`MAX_GLYPH_COMPONENTS`] component records, so the work is linear
+/// in the number of glyphs however they nest. It is also taken from `steps`,
+/// the file's [`MAX_GLYPH_CHECK_STEPS`] budget, because `loca` can point many
+/// glyphs at the same records and a collection's faces can share one `glyf`.
+/// The error is the reason, worded to follow "font family X". Faces without a
+/// `glyf` table (CFF outlines) pass: their charstrings are not checked.
+fn glyph_components_ok(face: &ttf_parser::Face, steps: &mut u64) -> Result<(), String> {
     use ttf_parser::{head::IndexToLocationFormat, Tag};
+    let too_many = || {
+        format!(
+            "has a glyph built from more than {MAX_GLYPH_COMPONENTS} component outlines \
+             (or one that uses itself)"
+        )
+    };
+    let too_slow = || {
+        format!(
+            "has composite glyphs that take more than {MAX_GLYPH_CHECK_STEPS} steps to check \
+             (counted over all faces of a collection)"
+        )
+    };
     let raw = face.raw_face();
     let (Some(glyf), Some(loca)) = (
         raw.table(Tag::from_bytes(b"glyf")),
         raw.table(Tag::from_bytes(b"loca")),
     ) else {
-        return true;
+        return Ok(());
     };
     let long = face.tables().head.index_to_location_format == IndexToLocationFormat::Long;
     let n = usize::from(face.number_of_glyphs());
@@ -1072,39 +1141,77 @@ fn glyph_components_ok(face: &ttf_parser::Face) -> bool {
             Some(usize::from(u16::from_be_bytes([b[0], b[1]])) * 2)
         }
     };
-    // The glyphs a composite glyph is built from. Empty for a simple glyph or
-    // one that can't be read (ttf-parser draws nothing for those parts).
-    let parts = |g: usize| -> Vec<usize> {
+    // Take `k` steps from the budget, or fail when it has run out.
+    let mut take = |k: u64| -> Result<(), String> {
+        *steps = steps.checked_sub(k).ok_or_else(too_slow)?;
+        Ok(())
+    };
+    // The glyph ids in a composite glyph's component records, read with one
+    // of the two record layouts in use. ttf-parser (the PNG rasteriser and the
+    // PDF backend's font database) reads argument bytes only when
+    // ARGS_ARE_XY_VALUES (0x0002) is set and tests the 2x2 transform flag
+    // first; read-fonts (the PDF backend's outlines) always reads them and
+    // tests the single scale flag first. They agree on every record with
+    // 0x0002 set and at most one of the three transform flags. Ids that are
+    // out of range are kept, so they count toward the per-glyph cap.
+    let records = |data: &[u8], ttf_parser_layout: bool| -> Result<Vec<usize>, ()> {
         let mut out = Vec::new();
-        let (Some(start), Some(end)) = (offset(g), offset(g + 1)) else {
-            return out;
-        };
-        let Some(data) = glyf.get(start..end) else {
-            return out;
-        };
-        if data.len() < 10 || i16::from_be_bytes([data[0], data[1]]) >= 0 {
-            return out;
-        }
         let mut at = 10;
         while let Some(b) = data.get(at..at + 4) {
+            if out.len() as u64 >= MAX_GLYPH_COMPONENTS {
+                return Err(());
+            }
             let flags = u16::from_be_bytes([b[0], b[1]]);
             out.push(usize::from(u16::from_be_bytes([b[2], b[3]])));
             at += 4;
-            at += if flags & 0x0001 != 0 { 4 } else { 2 };
-            at += if flags & 0x0008 != 0 {
-                2
-            } else if flags & 0x0040 != 0 {
-                4
-            } else if flags & 0x0080 != 0 {
-                8
+            let args = if flags & 0x0001 != 0 { 4 } else { 2 };
+            if ttf_parser_layout {
+                at += if flags & 0x0002 != 0 { args } else { 0 };
+                at += if flags & 0x0080 != 0 {
+                    8
+                } else if flags & 0x0040 != 0 {
+                    4
+                } else if flags & 0x0008 != 0 {
+                    2
+                } else {
+                    0
+                };
             } else {
-                0
-            };
+                at += args;
+                at += if flags & 0x0008 != 0 {
+                    2
+                } else if flags & 0x0040 != 0 {
+                    4
+                } else if flags & 0x0080 != 0 {
+                    8
+                } else {
+                    0
+                };
+            }
             if flags & 0x0020 == 0 {
                 break;
             }
         }
-        out
+        Ok(out)
+    };
+    // The glyphs a composite glyph is built from, under either layout (both
+    // lists when they differ, so the count covers what either parser draws).
+    // Empty for a simple glyph or one that can't be read.
+    let mut parts = |g: usize| -> Result<Vec<usize>, String> {
+        take(1)?;
+        let (Some(start), Some(end)) = (offset(g), offset(g + 1)) else {
+            return Ok(Vec::new());
+        };
+        let Some(data) = glyf.get(start..end) else {
+            return Ok(Vec::new());
+        };
+        if data.len() < 10 || i16::from_be_bytes([data[0], data[1]]) >= 0 {
+            return Ok(Vec::new());
+        }
+        let a = records(data, true).map_err(|()| too_many())?;
+        let b = records(data, false).map_err(|()| too_many())?;
+        take((a.len() + b.len()) as u64)?;
+        Ok(if a == b { a } else { [a, b].concat() })
     };
     const NEW: u64 = 0;
     const ON_STACK: u64 = u64::MAX;
@@ -1116,7 +1223,7 @@ fn glyph_components_ok(face: &ttf_parser::Face) -> bool {
         }
         // Depth-first with an explicit stack: (glyph, its parts, next part).
         count[root] = ON_STACK;
-        let mut stack = vec![(root, parts(root), 0usize)];
+        let mut stack = vec![(root, parts(root)?, 0usize)];
         while let Some((g, ps, next)) = stack.last_mut() {
             if let Some(&p) = ps.get(*next) {
                 *next += 1;
@@ -1124,10 +1231,10 @@ fn glyph_components_ok(face: &ttf_parser::Face) -> bool {
                     continue;
                 }
                 match count[p] {
-                    ON_STACK => return false, // uses itself
+                    ON_STACK => return Err(too_many()), // uses itself
                     NEW => {
                         count[p] = ON_STACK;
-                        let pp = parts(p);
+                        let pp = parts(p)?;
                         stack.push((p, pp, 0));
                     }
                     _ => {}
@@ -1140,11 +1247,26 @@ fn glyph_components_ok(face: &ttf_parser::Face) -> bool {
                 .filter(|&&p| p < n)
                 .fold(1u64, |acc, &p| acc.saturating_add(count[p]));
             if total > MAX_GLYPH_COMPONENTS {
-                return false;
+                return Err(too_many());
             }
             count[g] = total;
             stack.pop();
         }
+    }
+    Ok(())
+}
+
+/// Is the face's table directory sorted by tag, with no tag twice? The
+/// OpenType spec requires it. Lookups by binary search (ttf-parser's
+/// `RawFace::table`, read-fonts) and by a scan that keeps the last match
+/// (ttf-parser's `Face::parse`) find the same tables only then.
+fn directory_sorted(raw: &ttf_parser::RawFace) -> bool {
+    let mut last: Option<u32> = None;
+    for record in raw.table_records {
+        if last.is_some_and(|t| t >= record.tag.0) {
+            return false;
+        }
+        last = Some(record.tag.0);
     }
     true
 }
@@ -1424,7 +1546,7 @@ mod tests {
         );
         let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
         assert_eq!(usize::from(face.number_of_glyphs()), n);
-        glyph_components_ok(&face)
+        glyph_components_ok(&face, &mut MAX_GLYPH_CHECK_STEPS.clone()).is_ok()
     }
 
     #[test]
@@ -1573,5 +1695,273 @@ mod tests {
             bold_italic: face(700, true),
         };
         assert!(full.missing().is_empty());
+    }
+
+    /// Steps the glyph check takes on `bytes` (face 0), or its refusal.
+    fn check(bytes: &[u8]) -> Result<u64, String> {
+        let face = ttf_parser::Face::parse(bytes, 0).unwrap();
+        let mut steps = MAX_GLYPH_CHECK_STEPS;
+        glyph_components_ok(&face, &mut steps)?;
+        Ok(MAX_GLYPH_CHECK_STEPS - steps)
+    }
+
+    /// A font whose glyph 31 is built from four copies of glyph 30, and so on
+    /// down to the square glyph 1, with component records from `record`.
+    fn nested_font(family: &str, record: fn(u16, bool) -> Vec<u8>) -> Vec<u8> {
+        use crate::render::text_metrics::test_font::{cmap, font_spec, format12, Spec};
+        font_spec(
+            family,
+            cmap(1, format12(&[(0x41, 0x41, 1)])),
+            &Spec {
+                advances: vec![600; 32],
+                square: Some(700),
+                composites: (1..=30).map(|prev| vec![prev; 4]).collect(),
+                component_record: record,
+                ..Spec::default()
+            },
+        )
+    }
+
+    /// Real fonts (DejaVu has thousands of composite glyphs) have sorted
+    /// directories and pass the glyph check far inside the step budget.
+    #[cfg(feature = "png")]
+    #[test]
+    fn real_fonts_pass_the_glyph_check() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fonts");
+        let serif = std::fs::read(dir.join("DejaVuSerif.ttf")).unwrap();
+        for bytes in [
+            crate::fonts::dejavu_sans(),
+            crate::fonts::dejavu_sans_bold(),
+            crate::fonts::dejavu_sans_mono(),
+            &serif[..],
+        ] {
+            let face = ttf_parser::Face::parse(bytes, 0).unwrap();
+            assert!(directory_sorted(face.raw_face()));
+            let steps = check(bytes).unwrap();
+            assert!(
+                (1_000..MAX_GLYPH_CHECK_STEPS / 100).contains(&steps),
+                "{steps}"
+            );
+        }
+    }
+
+    /// Finding 01ASEDnm: the check looks tables up by binary search, and
+    /// ttf-parser's `Face::parse` keeps the last record for a tag, so they can
+    /// disagree unless the directory is sorted with no tag twice.
+    #[test]
+    fn unsorted_or_repeated_directories_are_refused() {
+        use crate::render::text_metrics::test_font::{move_record_to_end, table_records};
+        let font = nested_font(
+            "Kuva Dir",
+            crate::render::text_metrics::test_font::xy_offset_record,
+        );
+        let sorted = |b: &[u8]| directory_sorted(ttf_parser::Face::parse(b, 0).unwrap().raw_face());
+        assert!(sorted(&font));
+        let moved = move_record_to_end(&font, b"glyf");
+        assert!(!sorted(&moved));
+        // The glyf table can't be found by binary search, so the glyph check
+        // alone would pass the face that ttf-parser outlines without end.
+        assert!(check(&moved).is_ok());
+        assert!(check(&font).is_err());
+        // A second `cmap` record in place of the `glyf` one: sorted otherwise.
+        let mut repeated = font.clone();
+        let records = table_records(&font);
+        let (cmap_at, _) = records[0];
+        let (glyf_at, tag) = records[1];
+        assert_eq!(&tag, b"glyf");
+        repeated.copy_within(cmap_at..cmap_at + 16, glyf_at);
+        assert!(!sorted(&repeated));
+    }
+
+    /// Contours ttf-parser draws for glyph `g`.
+    fn contours(face: &ttf_parser::Face, g: u16) -> usize {
+        struct Count(usize);
+        impl ttf_parser::OutlineBuilder for Count {
+            fn move_to(&mut self, _: f32, _: f32) {
+                self.0 += 1;
+            }
+            fn line_to(&mut self, _: f32, _: f32) {}
+            fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
+            fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
+            fn close(&mut self) {}
+        }
+        let mut count = Count(0);
+        face.outline_glyph(ttf_parser::GlyphId(g), &mut count);
+        count.0
+    }
+
+    /// Finding 01ASEDnm: ttf-parser and read-fonts split some component
+    /// records differently; the check counts the parts both see.
+    #[test]
+    fn components_are_counted_as_either_parser_reads_them() {
+        use crate::render::text_metrics::test_font::{
+            point_args_record, point_match_record, two_scale_record, xy_offset_record,
+        };
+        for (name, record) in [
+            ("xy", xy_offset_record as fn(u16, bool) -> Vec<u8>),
+            ("point", point_match_record),
+            ("two scales", two_scale_record),
+        ] {
+            let font = nested_font("Kuva Records", record);
+            let face = ttf_parser::Face::parse(&font, 0).unwrap();
+            // ttf-parser sees four parts in each glyph: glyph 3 is four copies
+            // of glyph 2, which is four squares. That is 4^30 outlines at 31.
+            assert_eq!(contours(&face, 3), 16, "{name}");
+            assert!(
+                check(&font).unwrap_err().contains("component outlines"),
+                "{name}"
+            );
+        }
+        // Here ttf-parser sees one part per glyph (and an id past the last
+        // glyph), and read-fonts, which the PDF backend outlines with, four.
+        {
+            let name = "point with arguments";
+            let font = nested_font("Kuva Records", point_args_record);
+            let face = ttf_parser::Face::parse(&font, 0).unwrap();
+            assert_eq!(contours(&face, 3), 1, "{name}");
+            assert!(
+                check(&font).unwrap_err().contains("component outlines"),
+                "{name}"
+            );
+        }
+    }
+
+    /// Finding 013aa5y4: a glyph may have at most MAX_GLYPH_COMPONENTS
+    /// component records, counting ones that point past the last glyph.
+    #[test]
+    fn a_glyph_with_too_many_component_records_is_refused() {
+        use crate::render::text_metrics::test_font::{
+            cmap, font_spec, format12, out_of_range_record, Spec,
+        };
+        let font = |records: usize| {
+            font_spec(
+                "Kuva Many Parts",
+                cmap(1, format12(&[(0x41, 0x41, 1)])),
+                &Spec {
+                    advances: vec![600; 3],
+                    square: Some(700),
+                    composites: vec![vec![0; records]],
+                    component_record: out_of_range_record,
+                    ..Spec::default()
+                },
+            )
+        };
+        let limit = MAX_GLYPH_COMPONENTS as usize;
+        assert!(check(&font(limit)).is_ok());
+        assert!(check(&font(limit + 1)).is_err());
+    }
+
+    /// Finding 013aa5y4: `loca` can point many glyphs at the same records.
+    /// Each scan is charged to the budget, so the work stays bounded however
+    /// the ranges overlap.
+    #[test]
+    fn overlapping_glyph_ranges_are_charged_to_the_step_budget() {
+        use crate::render::text_metrics::test_font::{
+            cmap, font_spec, format12, out_of_range_record, overlap_glyph_2, Spec,
+        };
+        let font = font_spec(
+            "Kuva Overlap",
+            cmap(1, format12(&[(0x41, 0x41, 1)])),
+            &Spec {
+                advances: vec![600; 2000],
+                square: Some(700),
+                composites: vec![vec![0; 1000]],
+                component_record: out_of_range_record,
+                ..Spec::default()
+            },
+        );
+        let disjoint = check(&font).unwrap();
+        let overlapping = check(&overlap_glyph_2(&font)).unwrap();
+        // One step per glyph, and 1000 records read with both layouts for
+        // glyph 2 alone, or for each of the 999 even glyphs from 2 to 1998.
+        assert_eq!(disjoint, 2000 + 2000);
+        assert_eq!(overlapping, 2000 + 999 * 2000);
+        let face_bytes = overlap_glyph_2(&font);
+        let face = ttf_parser::Face::parse(&face_bytes, 0).unwrap();
+        let mut steps = overlapping - 1;
+        let err = glyph_components_ok(&face, &mut steps).unwrap_err();
+        assert!(err.contains("steps to check"), "{err}");
+    }
+
+    /// Finding 013aa5y4: the budget is per file, so the faces of a collection
+    /// (which may share one `glyf` table) don't each get a full one.
+    #[test]
+    fn collection_faces_share_one_step_budget() {
+        use crate::render::text_metrics::test_font::{
+            cmap, collection, font_spec, format12, out_of_range_record, Spec,
+        };
+        let font = |family: &str| {
+            font_spec(
+                family,
+                cmap(1, format12(&[(0x41, 0x41, 1)])),
+                &Spec {
+                    advances: vec![600; 3],
+                    square: Some(700),
+                    composites: vec![vec![0; 100]],
+                    component_record: out_of_range_record,
+                    ..Spec::default()
+                },
+            )
+        };
+        let families = ["Kuva Budget A", "Kuva Budget B", "Kuva Budget C"];
+        let fonts: Vec<Vec<u8>> = families.iter().map(|f| font(f)).collect();
+        let one_face = check(&fonts[0]).unwrap();
+        register_font_bytes(collection(&fonts)).unwrap();
+        let faces: Vec<Arc<Face>> = families.iter().map(|f| face_of(f)).collect();
+        assert!(Arc::ptr_eq(&faces[0].file, &faces[2].file));
+        // Room for two faces' checks.
+        *faces[0].file.check_steps.lock().unwrap() = 2 * one_face;
+        assert!(faces[0].bytes().is_some());
+        assert!(faces[1].bytes().is_some());
+        assert!(faces[2].bytes().is_none());
+        assert_eq!(*faces[0].file.check_steps.lock().unwrap(), 0);
+    }
+
+    /// Run `f` on another thread and wait at most 10 seconds for it.
+    #[cfg(unix)]
+    fn within_10s<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(f()));
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("blocked for 10 seconds")
+    }
+
+    #[cfg(unix)]
+    fn mkfifo(path: &Path) {
+        use std::os::unix::ffi::OsStrExt;
+        std::fs::remove_file(path).ok();
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    }
+
+    /// Finding 015ayRrf: a FIFO with no writer, renamed over a registered
+    /// font, made the first-use open wait for a writer forever.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_renamed_over_a_registered_font_is_not_waited_on() {
+        use crate::render::text_metrics::test_font::font_with_name_padding;
+        let path = temp_font_path("fifo");
+        let fifo = temp_font_path("fifo-new");
+        std::fs::write(&path, font_with_name_padding("Kuva Swap Fifo", 0)).unwrap();
+        register_font_file(&path).unwrap();
+        mkfifo(&fifo);
+        std::fs::rename(&fifo, &path).unwrap();
+        assert!(within_10s(|| face_of("Kuva Swap Fifo").bytes().is_none()));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// Registering a FIFO, or a device like /dev/zero (which used to be read
+    /// up to the 512 MiB limit), fails at once.
+    #[cfg(unix)]
+    #[test]
+    fn registering_a_fifo_or_device_fails_at_once() {
+        let fifo = temp_font_path("fifo-reg");
+        mkfifo(&fifo);
+        let p = fifo.clone();
+        let fifo_err = within_10s(move || register_font_file(&p).err().map(|e| e.to_string()));
+        assert!(fifo_err.unwrap().contains("not a regular file"));
+        let zero_err = within_10s(|| register_font_file("/dev/zero").err().map(|e| e.to_string()));
+        assert!(zero_err.unwrap().contains("not a regular file"));
+        std::fs::remove_file(&fifo).ok();
     }
 }

@@ -49,7 +49,9 @@ CLI a bad file inside a directory is a warning, and a missing `--font-file` is a
 Registering a file reads only its name and style tables. The rest is read the first time one of
 its faces is used, and only if the file is unchanged: the same length, modification time and (on
 Unix) inode, with the same faces when parsed in full. A file that was replaced in between is not
-used; kuva prints a warning and its faces draw as DejaVu Sans.
+used; kuva prints a warning and its faces draw as DejaVu Sans. Only regular files are read: a
+FIFO, a device or a directory fails to register, and one swapped in later counts as a replaced
+file. On Unix the file is opened with `O_NONBLOCK`, so a FIFO doesn't make the open wait.
 
 Loaded fonts belong to the whole process and are never removed. Loading a file with the same
 family, weight, style and width again replaces the earlier one. `fonts::registered_fonts()`
@@ -180,6 +182,19 @@ can check `FontInfo::restricted_embedding`.
   that uses itself, is not handed to PNG, PDF or SVG embedding and draws as DejaVu Sans, with a
   warning. Layout never outlines glyphs: cap and x heights come from the bounding boxes stored
   in the `glyf` table, or from the OS/2 table.
+- **The glyph check reads composite glyphs as both parsers do.** ttf-parser (PNG, and the PDF
+  backend's font database) and read-fonts (the PDF backend's outlines) split some component
+  records differently: ones without x/y offsets (flag 0x0002 clear) and ones with more than one
+  transform flag. The parts either parser would draw are all counted. A face whose table
+  directory isn't sorted by tag, or lists a table twice, draws as DejaVu Sans, with a warning:
+  the parsers look tables up in different ways and could pick different `glyf` tables. The
+  OpenType spec requires a sorted directory, and real fonts have one.
+- **A glyph may have at most 1,024 component records, and the glyph check at most 67,108,864
+  steps per font file** (`kuva::fonts::MAX_GLYPH_CHECK_STEPS`): one per glyph and one per
+  component record, counted over all faces of a collection. A large font takes a few hundred
+  thousand. The limits stop a `loca` table that points many glyphs at the same long run of
+  component records from making the check slow. A face over either draws as DejaVu Sans, with a
+  warning, and so do the faces of a collection checked after the file's budget ran out.
 - **CFF outlines are not checked.** OpenType fonts with CFF outlines (`.otf` files starting
   with `OTTO`) can nest charstring subroutines in the same exponential way, and that is not
   detected yet. Layout and SVG output don't outline them, but PNG loads every glyph of a font it

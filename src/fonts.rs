@@ -45,8 +45,8 @@ mod registry;
 pub use registry::{
     family_styles, register_font_bytes, register_font_file, register_fonts_dir, registered_fonts,
     DirReport, FamilyStyles, FontError, FontInfo, MAX_CMAP_LOOKUPS, MAX_COLLECTION_FACES,
-    MAX_FAMILY_NAME_CHARS, MAX_FONT_FILE_BYTES, MAX_GLYPH_COMPONENTS, MAX_NAME_RECORDS,
-    MAX_NAME_RECORD_BYTES,
+    MAX_FAMILY_NAME_CHARS, MAX_FONT_FILE_BYTES, MAX_GLYPH_CHECK_STEPS, MAX_GLYPH_COMPONENTS,
+    MAX_NAME_RECORDS, MAX_NAME_RECORD_BYTES,
 };
 #[cfg(all(feature = "custom_fonts", feature = "pdf"))]
 pub(crate) use registry::{generation, registered_sources};

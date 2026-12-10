@@ -57,8 +57,9 @@ embed_font = ["dep:flate2"]
 # web page. Only adds `flate2`, which `png`/`pdf`/`embed_font` already use.
 svgz       = ["dep:flate2"]
 # Load TTF/OTF/TTC fonts at runtime (`kuva::fonts::register_font_file`) and select them by
-# family name; layout measures them with their real metrics. Adds only `ttf-parser`.
-custom_fonts = ["dep:ttf-parser"]
+# family name; layout measures them with their real metrics. Adds `ttf-parser`, and on Unix
+# `libc` (for `O_NONBLOCK`, so opening a font path that is a FIFO can't block).
+custom_fonts = ["dep:ttf-parser", "dep:libc"]
 cli        = ["dep:clap", "dep:clap_mangen", "dep:csv"]
 full       = ["embed_font", "png", "pdf", "svgz", "custom_fonts"]
 parquet    = ["cli", "dep:parquet", "dep:bytes", "dep:arrow-array", "dep:arrow-schema"]
@@ -126,6 +127,9 @@ typst-library = { version = "0.14", optional = true }
 # The version Typst's lexer uses, so the math label check forms grapheme
 # clusters exactly as Typst does.
 unicode-segmentation = { version = "1.13", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 rand = "0.9.3"
