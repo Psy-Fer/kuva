@@ -224,7 +224,11 @@ let logo = SequenceLogo::from_matrix(matrix, Alphabet::Dna);
   column's residue count rather than the total number of sequences. A column
   with one residue among nine gaps is drawn at a tenth of its height instead
   of looking fully conserved. Applies in bits and probability units;
-  `with_include_gaps()` makes gaps a symbol of their own instead.
+  `with_include_gaps()` makes gaps a symbol of their own instead, as does a
+  custom alphabet that lists `-`.
+- **Matrix headers**: a letter header row (or first column) can list the
+  letters in any order, and the values are reordered into alphabet order.
+  A header that repeats a letter or misses one is an error.
 - **Matrix values** must be finite and non-negative: `from_matrix` panics
   on anything else, and the CLI reports the offending row and column.
 - **The other nucleic base** (`T` in RNA input, `U` in DNA input) is
@@ -246,7 +250,7 @@ Omit the input or pass `-` to read stdin.
 | Flag | Default | Description |
 |---|---|---|
 | `--from <MODE>` | *autodetect* | Force input interpretation: `fasta` or `matrix` |
-| `--alphabet <NAME\|LETTERS>` | `dna` | `dna`, `rna`, `protein`, or a raw letter string for a custom alphabet (e.g. `--alphabet MHUL`) |
+| `--alphabet <NAME\|LETTERS>` | `dna` | `dna`, `rna`, `protein`, or a raw letter string for a custom alphabet (e.g. `--alphabet MHUL`). Custom letters are uppercased and repeats dropped |
 | `--units <UNITS>` | `bits` | Y-axis units: `bits`, `probability`, or `frequency` |
 | `--palette <PRESET>` | `classic` (DNA/RNA), `muted` (protein/custom) | Letter color preset: `muted`, `classic`, `weblogo`, `shapely`, `clustal`, `taylor`, `mono`. Chemistry-group presets (`classic`, `weblogo`, `clustal`) share one color across a group; per-residue presets (`muted`, `shapely`, `taylor`) give every letter its own. For this subcommand `--palette` selects the letter preset, not a chrome palette. `kuva palettes --logo` previews every preset |
 | `--colors <SPEC>` | none | Per-letter overrides layered on top of the preset, e.g. `"A=#00CC00,C=#0000CC"` |
