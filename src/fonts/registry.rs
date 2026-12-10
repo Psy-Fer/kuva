@@ -43,10 +43,35 @@ pub struct FontInfo {
 pub(crate) struct FontFile {
     disk: Option<OnDisk>,
     bytes: OnceLock<Option<Arc<[u8]>>>,
-    /// Steps left for [`glyph_components_ok`] across all faces of this file,
-    /// so a collection whose faces share one `glyf` table is not checked
-    /// once per face without limit.
-    check_steps: std::sync::Mutex<u64>,
+    /// The outline checks' budget and results for this file, shared by the
+    /// faces of a collection.
+    check: std::sync::Mutex<OutlineCheck>,
+}
+
+/// What [`outlines_ok`] has spent and found for one font file. The step
+/// budget is shared by all faces, so a collection can't multiply the work,
+/// and each table's result is kept, so faces that share a table (as the
+/// faces of a CJK collection share one `CFF` table) check it once.
+struct OutlineCheck {
+    steps: u64,
+    done: Vec<(TableKey, Result<(), String>)>,
+}
+
+impl OutlineCheck {
+    fn new() -> std::sync::Mutex<Self> {
+        std::sync::Mutex::new(OutlineCheck {
+            steps: MAX_GLYPH_CHECK_STEPS,
+            done: Vec::new(),
+        })
+    }
+}
+
+/// The tables a check result depends on, as byte ranges of the file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TableKey {
+    /// `glyf` and `loca` ranges, long `loca` offsets, glyph count.
+    Glyf((usize, usize), (usize, usize), bool, u16),
+    Cff((usize, usize)),
 }
 
 /// What registration saw of a font file, checked again when it is read in full.
@@ -91,7 +116,7 @@ impl FontFile {
         FontFile {
             disk: None,
             bytes: OnceLock::from(Some(bytes)),
-            check_steps: std::sync::Mutex::new(MAX_GLYPH_CHECK_STEPS),
+            check: OutlineCheck::new(),
         }
     }
 
@@ -99,7 +124,7 @@ impl FontFile {
         FontFile {
             disk: Some(OnDisk { path, stamp, infos }),
             bytes: OnceLock::new(),
-            check_steps: std::sync::Mutex::new(MAX_GLYPH_CHECK_STEPS),
+            check: OutlineCheck::new(),
         }
     }
 
@@ -236,12 +261,12 @@ impl Face {
             let refusal = if !directory_sorted(face.raw_face()) {
                 Some("has a table directory that is not sorted by tag".to_string())
             } else {
-                let mut steps = self
+                let mut check = self
                     .file
-                    .check_steps
+                    .check
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                glyph_components_ok(&face, &mut steps).err()
+                outlines_ok(&face, bytes, &mut check).err()
             };
             if let Some(reason) = refusal {
                 eprintln!(
@@ -1109,18 +1134,64 @@ fn cmap_lookups(cmap: &[u8]) -> u64 {
 /// glyphs at the same records and a collection's faces can share one `glyf`.
 /// The error is the reason, worded to follow "font family X". Faces without a
 /// `glyf` table (CFF outlines) pass: their charstrings are not checked.
+/// The refusal for a file whose outline checks ran out of steps.
+fn too_slow() -> String {
+    format!(
+        "has glyph outlines that take more than {MAX_GLYPH_CHECK_STEPS} steps to check \
+         (counted over all faces of a collection)"
+    )
+}
+
+/// Run the outline checks a face needs before its bytes go to an outliner:
+/// [`glyph_components_ok`] for a `glyf` table and [`super::cff::charstrings_ok`]
+/// for a `CFF` table, each once per table of the file. A `CFF2` table
+/// (variable OpenType outlines) is refused: its `blend` operator changes the
+/// operand stack by an amount set in the variation store, which the
+/// charstring check doesn't read yet.
+fn outlines_ok(
+    face: &ttf_parser::Face,
+    file: &[u8],
+    check: &mut OutlineCheck,
+) -> Result<(), String> {
+    use ttf_parser::{head::IndexToLocationFormat, Tag};
+    let raw = face.raw_face();
+    if raw.table(Tag::from_bytes(b"CFF2")).is_some() {
+        return Err(
+            "has CFF2 outlines (variable OpenType), which kuva doesn't check yet".to_string(),
+        );
+    }
+    // A table's place in the file: its slice always points into `file`.
+    let range = |t: &[u8]| (t.as_ptr() as usize - file.as_ptr() as usize, t.len());
+    let mut run = |key: TableKey, f: &dyn Fn(&mut u64) -> Result<(), String>| {
+        if let Some((_, result)) = check.done.iter().find(|(k, _)| *k == key) {
+            return result.clone();
+        }
+        let result = f(&mut check.steps);
+        check.done.push((key, result.clone()));
+        result
+    };
+    if let (Some(glyf), Some(loca)) = (
+        raw.table(Tag::from_bytes(b"glyf")),
+        raw.table(Tag::from_bytes(b"loca")),
+    ) {
+        let long = face.tables().head.index_to_location_format == IndexToLocationFormat::Long;
+        let key = TableKey::Glyf(range(glyf), range(loca), long, face.number_of_glyphs());
+        run(key, &|steps| glyph_components_ok(face, steps))?;
+    }
+    if let Some(cff) = raw.table(Tag::from_bytes(b"CFF ")) {
+        run(TableKey::Cff(range(cff)), &|steps| {
+            super::cff::charstrings_ok(cff, steps, &too_slow)
+        })?;
+    }
+    Ok(())
+}
+
 fn glyph_components_ok(face: &ttf_parser::Face, steps: &mut u64) -> Result<(), String> {
     use ttf_parser::{head::IndexToLocationFormat, Tag};
     let too_many = || {
         format!(
             "has a glyph built from more than {MAX_GLYPH_COMPONENTS} component outlines \
              (or one that uses itself)"
-        )
-    };
-    let too_slow = || {
-        format!(
-            "has composite glyphs that take more than {MAX_GLYPH_CHECK_STEPS} steps to check \
-             (counted over all faces of a collection)"
         )
     };
     let raw = face.raw_face();
@@ -1388,6 +1459,17 @@ mod tests {
             .expect("registered")
     }
 
+    /// What `register_font_file` keeps for `path`, without adding it to the
+    /// registry. A test that swaps the file before its first read uses this:
+    /// another test that reads every registered file (any PDF render does)
+    /// could otherwise read it before the swap.
+    fn on_disk(path: &Path) -> FontFile {
+        let file = open_regular_file(path).unwrap();
+        let stamp = FileStamp::of(&file.metadata().unwrap());
+        let infos = read_face_infos(file, path).expect("header read");
+        FontFile::on_disk(path.to_path_buf(), stamp, infos)
+    }
+
     fn temp_font_path(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!("kuva-swap-{tag}-{}.ttf", std::process::id()))
     }
@@ -1413,11 +1495,11 @@ mod tests {
         let path = temp_font_path("renamed");
         let other = temp_font_path("renamed-new");
         std::fs::write(&path, font_with_name_padding("Kuva Swap Rnmd", 0)).unwrap();
-        register_font_file(&path).unwrap();
+        let file = on_disk(&path);
         // Same length, a valid font, but a different file.
         std::fs::write(&other, font_with_name_padding("Kuva Swap Othr", 0)).unwrap();
         std::fs::rename(&other, &path).unwrap();
-        assert!(face_of("Kuva Swap Rnmd").bytes().is_none());
+        assert!(file.bytes().is_none());
         std::fs::remove_file(&path).ok();
     }
 
@@ -1441,10 +1523,10 @@ mod tests {
         let path = temp_font_path("padd");
         let other = temp_font_path("padd-new");
         std::fs::write(&path, &font).unwrap();
-        register_font_file(&path).unwrap();
+        let file = on_disk(&path);
         std::fs::write(&other, &secret).unwrap();
         std::fs::rename(&other, &path).unwrap();
-        assert!(face_of("Kuva Swap Padd").bytes().is_none());
+        assert!(file.bytes().is_none());
         std::fs::remove_file(&path).ok();
     }
 
@@ -1460,10 +1542,10 @@ mod tests {
         std::fs::write(&secret, vec![b's'; font.len()]).unwrap();
         std::fs::remove_file(&link).ok();
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        register_font_file(&link).unwrap();
+        let file = on_disk(&link);
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(&secret, &link).unwrap();
-        assert!(face_of("Kuva Swap Link").bytes().is_none());
+        assert!(file.bytes().is_none());
         for p in [&target, &secret, &link] {
             std::fs::remove_file(p).ok();
         }
@@ -1489,7 +1571,7 @@ mod tests {
             let font = font_with_name_padding(family, 0);
             assert_eq!(replacement.len(), font.len());
             std::fs::write(&path, &font).unwrap();
-            register_font_file(&path).unwrap();
+            let file = on_disk(&path);
             let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
             let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
             {
@@ -1500,10 +1582,10 @@ mod tests {
             drop(f);
             assert_eq!(
                 FileStamp::of(&std::fs::metadata(&path).unwrap()),
-                face_of(family).file.disk.as_ref().unwrap().stamp,
+                file.disk.as_ref().unwrap().stamp,
                 "the stamp should match, so only the parse check is tested"
             );
-            assert!(face_of(family).bytes().is_none(), "{family}");
+            assert!(file.bytes().is_none(), "{family}");
             std::fs::remove_file(&path).ok();
         }
     }
@@ -1910,11 +1992,77 @@ mod tests {
         let faces: Vec<Arc<Face>> = families.iter().map(|f| face_of(f)).collect();
         assert!(Arc::ptr_eq(&faces[0].file, &faces[2].file));
         // Room for two faces' checks.
-        *faces[0].file.check_steps.lock().unwrap() = 2 * one_face;
+        faces[0].file.check.lock().unwrap().steps = 2 * one_face;
         assert!(faces[0].bytes().is_some());
         assert!(faces[1].bytes().is_some());
         assert!(faces[2].bytes().is_none());
-        assert_eq!(*faces[0].file.check_steps.lock().unwrap(), 0);
+        assert_eq!(faces[0].file.check.lock().unwrap().steps, 0);
+    }
+
+    /// A CFF face whose glyph 1 calls a nine-level chain of global
+    /// subroutines, each calling the next twice.
+    fn small_cff_font(family: &str) -> Vec<u8> {
+        use crate::render::text_metrics::test_font::{cff_font, cs_call, cs_square};
+        let mut subrs = vec![{
+            let mut s = cs_square(300);
+            s.pop();
+            s.push(11);
+            s
+        }];
+        for level in 1..10 {
+            let mut s = cs_call(level - 1, 10, 29);
+            s.extend(cs_call(level - 1, 10, 29));
+            s.push(11);
+            subrs.push(s);
+        }
+        let mut g = cs_call(9, 10, 29);
+        g.push(14);
+        cff_font(family, &[vec![14], g], &subrs, &[])
+    }
+
+    /// Finding 018AZmvj: CFF faces are checked too, and ordinary ones pass.
+    #[test]
+    fn an_ordinary_cff_face_passes_the_outline_check() {
+        register_font_bytes(small_cff_font("Kuva Cff Plain")).unwrap();
+        assert!(face_of("Kuva Cff Plain").bytes().is_some());
+    }
+
+    /// The faces of a collection that share one `CFF` table (as CJK
+    /// collections do) spend steps on it once.
+    #[test]
+    fn faces_sharing_a_cff_table_check_it_once() {
+        use crate::render::text_metrics::test_font::collection_sharing_tables;
+        let file = collection_sharing_tables(&small_cff_font("Kuva Cff Shared"), 3);
+        let faces: Vec<ttf_parser::Face> = (0..3)
+            .map(|i| ttf_parser::Face::parse(&file, i).unwrap())
+            .collect();
+        let mut check = OutlineCheck::new().into_inner().unwrap();
+        outlines_ok(&faces[0], &file, &mut check).unwrap();
+        let once = MAX_GLYPH_CHECK_STEPS - check.steps;
+        assert!(once > 1000, "{once}");
+        for face in &faces[1..] {
+            outlines_ok(face, &file, &mut check).unwrap();
+        }
+        assert_eq!(MAX_GLYPH_CHECK_STEPS - check.steps, once);
+        assert_eq!(check.done.len(), 1);
+    }
+
+    /// CFF2 (variable OpenType outlines) isn't checked yet, so it is refused.
+    #[test]
+    fn a_cff2_face_is_refused() {
+        use crate::render::text_metrics::test_font::{cmap, font_spec, format12, Spec};
+        let font = font_spec(
+            "Kuva Cff2",
+            cmap(1, format12(&[(0x41, 0x41, 1)])),
+            &Spec {
+                extra_tables: vec![(*b"CFF2", vec![2, 0, 5, 0, 0])],
+                ..Spec::default()
+            },
+        );
+        let face = ttf_parser::Face::parse(&font, 0).unwrap();
+        let mut check = OutlineCheck::new().into_inner().unwrap();
+        let err = outlines_ok(&face, &font, &mut check).unwrap_err();
+        assert!(err.contains("CFF2"), "{err}");
     }
 
     /// Run `f` on another thread and wait at most 10 seconds for it.
@@ -1943,10 +2091,10 @@ mod tests {
         let path = temp_font_path("fifo");
         let fifo = temp_font_path("fifo-new");
         std::fs::write(&path, font_with_name_padding("Kuva Swap Fifo", 0)).unwrap();
-        register_font_file(&path).unwrap();
+        let file = on_disk(&path);
         mkfifo(&fifo);
         std::fs::rename(&fifo, &path).unwrap();
-        assert!(within_10s(|| face_of("Kuva Swap Fifo").bytes().is_none()));
+        assert!(within_10s(move || file.bytes().is_none()));
         std::fs::remove_file(&path).ok();
     }
 

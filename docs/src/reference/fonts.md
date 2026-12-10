@@ -189,17 +189,33 @@ can check `FontInfo::restricted_embedding`.
   directory isn't sorted by tag, or lists a table twice, draws as DejaVu Sans, with a warning:
   the parsers look tables up in different ways and could pick different `glyf` tables. The
   OpenType spec requires a sorted directory, and real fonts have one.
-- **A glyph may have at most 1,024 component records, and the glyph check at most 67,108,864
-  steps per font file** (`kuva::fonts::MAX_GLYPH_CHECK_STEPS`): one per glyph and one per
-  component record, counted over all faces of a collection. A large font takes a few hundred
-  thousand. The limits stop a `loca` table that points many glyphs at the same long run of
-  component records from making the check slow. A face over either draws as DejaVu Sans, with a
-  warning, and so do the faces of a collection checked after the file's budget ran out.
-- **CFF outlines are not checked.** OpenType fonts with CFF outlines (`.otf` files starting
-  with `OTTO`) can nest charstring subroutines in the same exponential way, and that is not
-  detected yet. Layout and SVG output don't outline them, but PNG loads every glyph of a font it
-  draws and PDF outlines the glyphs it uses, so a crafted CFF font can still hang those. Only
-  register CFF fonts you trust.
+- **A glyph may have at most 1,024 component records, and the outline checks at most
+  67,108,864 steps per font file** (`kuva::fonts::MAX_GLYPH_CHECK_STEPS`): one per glyph and
+  one per component record for TrueType outlines, one per charstring operand, operator and
+  subroutine call for CFF outlines, counted over all faces of a collection. A large TrueType
+  font takes a few hundred thousand; the Noto CJK collections (65,535 CFF glyphs) take 15 to 33
+  million. Faces of a collection that share a table check it once. The limits stop a `loca`
+  table that points many glyphs at the same long run of component records, or many glyphs
+  that are each slow to draw, from making the check slow. A face over either limit draws as
+  DejaVu Sans, with a warning, and so do the faces of a collection checked after the file's
+  budget ran out.
+- **CFF outlines are checked by running every glyph.** OpenType fonts with CFF outlines
+  (`.otf` files starting with `OTTO`) draw a glyph by running a small program (a charstring)
+  that can call subroutines, and a subroutine that calls the next one several times, ten
+  levels deep, takes exponential time. PNG output loads every glyph of a font with fontdue
+  (ttf-parser), and PDF output outlines the glyphs it draws with skrifa and walks their
+  charstrings again when it embeds a subset of the font. The first time a CFF face is used,
+  kuva runs every glyph's charstring the way those three read it, counting the steps, and a
+  glyph may take at most 65,536 (`kuva::fonts::MAX_CHARSTRING_STEPS`); the largest glyph in the
+  Noto CJK fonts takes about 2,400. This takes about 0.15 seconds for a CJK collection in a
+  release build. A face is refused (it draws as DejaVu Sans, with a warning) when its CFF
+  table is malformed or repeats a DICT entry, when a glyph uses `seac` (an accented letter
+  drawn from two other glyphs, deprecated and not used by current fonts), or when a glyph
+  calls a subroutine by a computed number. Fonts made by current tools do none of these.
+- **CFF2 outlines are not supported.** Variable OpenType fonts with CFF2 outlines draw as
+  DejaVu Sans, with a warning. Their `blend` operator changes the charstring's operand stack by
+  an amount stored in the font's variation store, which the check doesn't read yet. Variable
+  fonts with TrueType outlines (most of them) are not affected.
 - **A font file may be at most 512 MiB** (`kuva::fonts::MAX_FONT_FILE_BYTES`). The largest
   common fonts, CJK collections, are a few hundred MiB at most. A larger file fails to register
   with an error.

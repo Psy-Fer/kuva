@@ -40,6 +40,10 @@ mod bundled;
 pub(crate) use bundled::*;
 
 #[cfg(feature = "custom_fonts")]
+mod cff;
+#[cfg(feature = "custom_fonts")]
+pub use cff::MAX_CHARSTRING_STEPS;
+#[cfg(feature = "custom_fonts")]
 mod registry;
 #[cfg(feature = "custom_fonts")]
 pub use registry::{

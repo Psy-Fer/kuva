@@ -64,6 +64,10 @@ pub struct Spec {
     /// Copies of the family-name record added to the `name` table, all
     /// pointing at the same string.
     pub extra_family_records: u16,
+    /// Extra tables (such as a `CFF ` table from [`cff_table`]), added in tag
+    /// order. A `CFF ` table makes the font an `OTTO` (CFF-flavoured) font;
+    /// leave `square` unset then.
+    pub extra_tables: Vec<([u8; 4], Vec<u8>)>,
 }
 
 impl Default for Spec {
@@ -77,6 +81,7 @@ impl Default for Spec {
             composites: Vec::new(),
             component_record: xy_offset_record,
             extra_family_records: 0,
+            extra_tables: Vec::new(),
         }
     }
 }
@@ -192,6 +197,151 @@ pub fn overlap_glyph_2(font: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A Type 2 charstring number.
+pub fn cs_int(v: i32) -> Vec<u8> {
+    match v {
+        -107..=107 => vec![(v + 139) as u8],
+        108..=1131 => {
+            let w = v - 108;
+            vec![(w / 256 + 247) as u8, (w % 256) as u8]
+        }
+        -1131..=-108 => {
+            let w = -v - 108;
+            vec![(w / 256 + 251) as u8, (w % 256) as u8]
+        }
+        _ => {
+            let mut out = vec![28];
+            out.extend((v as i16).to_be_bytes());
+            out
+        }
+    }
+}
+
+/// The charstring bytes that call subroutine `index` of an INDEX of `count`
+/// subroutines (`op` 10 for a local one, 29 for a global one).
+pub fn cs_call(index: usize, count: usize, op: u8) -> Vec<u8> {
+    let bias = if count < 1240 {
+        107
+    } else if count < 33900 {
+        1131
+    } else {
+        32768
+    };
+    let mut out = cs_int(index as i32 - bias);
+    out.push(op);
+    out
+}
+
+/// A charstring drawing a square of `side` units, back to where it started
+/// (so repeated squares stay in place), then `endchar`.
+pub fn cs_square(side: i32) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (args, op) in [
+        (vec![0, 0], 21u8), // rmoveto
+        (vec![side], 6),    // hlineto
+        (vec![side], 7),    // vlineto
+        (vec![-side], 6),   // hlineto
+        (vec![-side], 7),   // vlineto
+    ] {
+        for a in args {
+            out.extend(cs_int(a));
+        }
+        out.push(op);
+    }
+    out.push(14); // endchar
+    out
+}
+
+/// A CFF INDEX of `items` (offset size 4).
+pub fn cff_index(items: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = be16(items.len() as u16).to_vec();
+    if items.is_empty() {
+        return out;
+    }
+    out.push(4);
+    let mut offset = 1u32;
+    out.extend(be32(offset));
+    for item in items {
+        offset += item.len() as u32;
+        out.extend(be32(offset));
+    }
+    for item in items {
+        out.extend(item);
+    }
+    out
+}
+
+/// A DICT integer in the 5-byte form, so a DICT's size doesn't depend on the
+/// offsets in it.
+fn dict_int(v: i32) -> Vec<u8> {
+    let mut out = vec![29];
+    out.extend(v.to_be_bytes());
+    out
+}
+
+/// A name-keyed CFF table: glyph `i` is `glyphs[i]`, with the given global
+/// and local subroutines. `top_extra` is appended to the top DICT (for
+/// example a second `CharStrings` entry).
+pub fn cff_table(
+    glyphs: &[Vec<u8>],
+    global_subrs: &[Vec<u8>],
+    local_subrs: &[Vec<u8>],
+    top_extra: &[u8],
+) -> Vec<u8> {
+    let header = [1u8, 0, 4, 4];
+    let names = cff_index(&[b"KuvaCff".to_vec()]);
+    let strings = cff_index(&[]);
+    let gsubrs = cff_index(global_subrs);
+    let top_len = 6 + 11 + top_extra.len();
+    let top_index_len = 2 + 1 + 8 + top_len;
+    let char_strings_at = header.len() + names.len() + top_index_len + strings.len() + gsubrs.len();
+    let char_strings = cff_index(glyphs);
+    let private_at = char_strings_at + char_strings.len();
+    let mut private = Vec::new();
+    if !local_subrs.is_empty() {
+        private.extend(dict_int(6));
+        private.push(19); // Subrs, right after this 6-byte DICT
+    }
+    let mut top = dict_int(char_strings_at as i32);
+    top.push(17); // CharStrings
+    top.extend(dict_int(private.len() as i32));
+    top.extend(dict_int(private_at as i32));
+    top.push(18); // Private
+    top.extend(top_extra);
+    assert_eq!(top.len(), top_len);
+    let mut out = header.to_vec();
+    out.extend(names);
+    out.extend(cff_index(&[top]));
+    out.extend(strings);
+    out.extend(gsubrs);
+    out.extend(char_strings);
+    out.extend(private);
+    if !local_subrs.is_empty() {
+        out.extend(cff_index(local_subrs));
+    }
+    out
+}
+
+/// A CFF-flavoured font with one glyph per entry of `glyphs` (glyph 0 is
+/// usually `endchar` alone), printable ASCII mapped to glyph 1.
+pub fn cff_font(
+    family: &str,
+    glyphs: &[Vec<u8>],
+    global_subrs: &[Vec<u8>],
+    local_subrs: &[Vec<u8>],
+) -> Vec<u8> {
+    let groups: Vec<(u32, u32, u32)> = (0x20..=0x7E).map(|c| (c, c, 1)).collect();
+    font_spec(
+        family,
+        cmap(1, format12(&groups)),
+        &Spec {
+            advances: vec![600; glyphs.len()],
+            extra_tables: vec![(*b"CFF ", cff_table(glyphs, global_subrs, local_subrs, &[]))],
+            ..Spec::default()
+        },
+    )
+}
+
 /// A font built from `spec`.
 pub fn font_spec(family: &str, cmap: Vec<u8>, spec: &Spec) -> Vec<u8> {
     let advances = &spec.advances[..];
@@ -234,19 +384,25 @@ pub fn font_spec(family: &str, cmap: Vec<u8>, spec: &Spec) -> Vec<u8> {
         .encode_utf16()
         .flat_map(|u| u.to_be_bytes())
         .collect();
+    // The family records, then a PostScript name record with the same string
+    // (fontdb, which the PDF backend uses, skips a face without one).
     let records = 1 + spec.extra_family_records;
     let mut name = Vec::new();
     name.extend(be16(0)); // format
-    name.extend(be16(records)); // count
-    let storage = 6 + 12 * u32::from(records);
-    // The string offset is 16 bits: at most 5,460 records in this layout.
+    name.extend(be16(records + 1)); // count
+    let storage = 6 + 12 * (u32::from(records) + 1);
+    // The string offset is 16 bits: at most 5,459 records in this layout.
     name.extend(be16(u16::try_from(storage).expect("too many name records"))); // string offset
-    for i in 0..records {
+    for i in 0..=records {
         name.extend(be16(3)); // platform: Windows
         name.extend(be16(1)); // encoding: Unicode BMP
                               // language: en-US for the first, French (Canada) for the copies
-        name.extend(be16(if i == 0 { 0x0409 } else { 0x0C0C }));
-        name.extend(be16(1)); // name id: family
+        name.extend(be16(if i == 0 || i == records {
+            0x0409
+        } else {
+            0x0C0C
+        }));
+        name.extend(be16(if i == records { 6 } else { 1 })); // name id: family, PostScript
         name.extend(be16(utf16.len() as u16));
         name.extend(be16(0));
     }
@@ -302,8 +458,13 @@ pub fn font_spec(family: &str, cmap: Vec<u8>, spec: &Spec) -> Vec<u8> {
     }
     tables.push((b"maxp", maxp));
     tables.push((b"name", name));
+    for (tag, data) in &spec.extra_tables {
+        tables.push((tag, data.clone()));
+    }
+    tables.sort_by_key(|(tag, _)| **tag);
+    let is_cff = spec.extra_tables.iter().any(|(tag, _)| tag == b"CFF ");
     let mut out = Vec::new();
-    out.extend(be32(0x0001_0000));
+    out.extend(be32(if is_cff { 0x4F54_544F } else { 0x0001_0000 })); // OTTO or 1.0
     out.extend(be16(tables.len() as u16));
     out.extend([0; 6]); // search range, entry selector, range shift
     let mut offset = 12 + 16 * tables.len();
