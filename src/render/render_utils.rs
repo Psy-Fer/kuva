@@ -1318,6 +1318,15 @@ pub(crate) fn clamp_fit(v: f64, lo: f64, hi: f64) -> f64 {
 /// starting positions (just above each point in the kuva renderers).
 pub const MAX_REPEL_LABELS: usize = 1_000;
 
+/// Most grid lines, spokes, contour levels or horizon bands that one plot
+/// draws from a count it was given: polar `theta_divisions` and
+/// `r_grid_lines`, the `grid_lines` of radar, rose, ternary and 3D plots,
+/// contour `n_levels` and horizon `n_bands`. Each one is a loop that adds
+/// scene elements, so a count near `usize::MAX` would run until memory ran
+/// out. A larger count is drawn as this many, with a `count.capped` render
+/// warning.
+pub const MAX_COUNT_OPTION: usize = 1_000;
+
 /// One label for the force-directed [`repel_labels`] layout. `pos` is the label
 /// box centre (mutated in place); `anchor` is the fixed data point it belongs to;
 /// `half_w`/`half_h` are half the label's bounding-box width/height in pixels.

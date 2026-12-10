@@ -118,8 +118,8 @@ pub struct Quiver3DArgs {
     #[arg(long)]
     pub no_box: bool,
 
-    /// Number of grid/tick divisions per axis (default: 5).
-    #[arg(long)]
+    /// Number of grid/tick divisions per axis (default: 5, at most 1,000).
+    #[arg(long, value_parser = crate::layout_args::count_in::<0, { kuva::render::render_utils::MAX_COUNT_OPTION }>)]
     pub grid_lines: Option<usize>,
 
     #[command(flatten)]

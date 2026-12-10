@@ -728,6 +728,21 @@ fn apply_theme(scene: &mut Scene, theme: &Theme) {
     scene.text_color = Some(theme.text_color.clone());
 }
 
+/// `n` limited to [`render_utils::MAX_COUNT_OPTION`], with a `count.capped`
+/// warning naming `what` when it is over.
+fn capped_count(scene: &mut Scene, what: &str, n: usize) -> usize {
+    let max = render_utils::MAX_COUNT_OPTION;
+    if n > max {
+        scene.warn(
+            "count.capped",
+            format!("{what} is {n}, over the limit of {max}; {max} are drawn"),
+        );
+        max
+    } else {
+        n
+    }
+}
+
 /// `Layout::background` wins over the theme's background; `"none"` or
 /// `"transparent"` leaves the canvas unfilled.
 fn apply_layout_background(scene: &mut Scene, layout: &Layout) {
@@ -2206,6 +2221,16 @@ fn add_histogram(hist: &Histogram, scene: &mut Scene, computed: &ComputedLayout,
 
     // Shared binning (weights, cumulative, stacking, bin-method, normalize) so the
     // renderer and bounds() never disagree.
+    let max_bins = crate::plot::histogram::MAX_BINS;
+    if hist.bin_method.is_none() && hist.bins > max_bins {
+        scene.warn(
+            "count.capped",
+            format!(
+                "histogram bins is {}, over the limit of {max_bins}; {max_bins} are drawn",
+                hist.bins
+            ),
+        );
+    }
     let Some(binned) = hist.compute_bins() else {
         return;
     };
@@ -4773,7 +4798,7 @@ fn draw_3d_box(
     );
 
     let view_dir = proj.view_direction();
-    let grid_n = cfg.grid_lines;
+    let grid_n = capped_count(scene, "3D grid_lines", cfg.grid_lines);
 
     // ── Box edges ──────────────────────────────────────────────────────
     #[derive(Clone, Copy)]
@@ -14205,7 +14230,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
             Plot::Waffle(wp) => {
                 if wp.legend_label.is_some() {
                     let total_val: f64 = wp.categories.iter().map(|c| c.value).sum();
-                    let n_cells = wp.rows * wp.cols;
+                    let n_cells = wp.drawable_cells().unwrap_or(0);
                     let cell_counts = waffle_largest_remainder(
                         &wp.categories.iter().map(|c| c.value).collect::<Vec<_>>(),
                         n_cells,
@@ -15742,6 +15767,9 @@ fn add_contour(cp: &ContourPlot, scene: &mut Scene, computed: &ComputedLayout) {
         return;
     }
 
+    if cp.levels.is_empty() {
+        capped_count(scene, "contour n_levels", cp.n_levels);
+    }
     let levels = cp.effective_levels();
     if levels.is_empty() {
         return;
@@ -19253,8 +19281,8 @@ fn add_polar(pp: &PolarPlot, scene: &mut Scene, computed: &ComputedLayout) {
     // Guard: range must be positive.
     let r_range = (r_max - r_min).max(f64::EPSILON);
 
-    let n_rings = pp.r_grid_lines.unwrap_or(4).max(1);
-    let n_div = pp.theta_divisions.max(2);
+    let n_rings = capped_count(scene, "polar r_grid_lines", pp.r_grid_lines.unwrap_or(4)).max(1);
+    let n_div = capped_count(scene, "polar theta_divisions", pp.theta_divisions).max(2);
 
     // Helper: convert (r_data, theta_deg) → (px, py)
     // Points with r_data < r_min are clamped to the centre.
@@ -19577,7 +19605,7 @@ fn add_ternary(tp: &TernaryPlot, scene: &mut Scene, computed: &ComputedLayout) {
         )
     };
 
-    let n = tp.grid_lines.max(1);
+    let n = capped_count(scene, "ternary grid_lines", tp.grid_lines).max(1);
 
     // ── Grid lines ────────────────────────────────────────────────────────────
     if tp.show_grid {
@@ -19813,8 +19841,9 @@ fn add_ternary(tp: &TernaryPlot, scene: &mut Scene, computed: &ComputedLayout) {
 
 /// Compute histogram bin counts for `data` over the range `[lo, hi]` with `n_bins` bins.
 /// Returns `(bin_start, bin_end, count)` for every bin.
+/// At most [`MAX_BINS`](crate::plot::histogram::MAX_BINS) bins are made.
 fn joint_histogram_bins(data: &[f64], lo: f64, hi: f64, n_bins: usize) -> Vec<(f64, f64, usize)> {
-    let n = n_bins.max(1);
+    let n = n_bins.clamp(1, crate::plot::histogram::MAX_BINS);
     let span = hi - lo;
     let bw = if span > 1e-12 { span / n as f64 } else { 1.0 };
     let mut counts = vec![0usize; n];
@@ -19858,6 +19887,16 @@ fn joint_draw_top_marginal(
 
         match &jp.marginal_type {
             MarginalType::Histogram => {
+                if jp.bins > crate::plot::histogram::MAX_BINS {
+                    let max = crate::plot::histogram::MAX_BINS;
+                    scene.warn(
+                        "count.capped",
+                        format!(
+                            "joint bins is {}, over the limit of {max}; {max} are drawn",
+                            jp.bins
+                        ),
+                    );
+                }
                 let bins = joint_histogram_bins(&xs, x_lo, x_hi, jp.bins);
                 let max_c = bins.iter().map(|b| b.2).max().unwrap_or(1).max(1) as f64;
                 for (b0, b1, count) in &bins {
@@ -19975,6 +20014,16 @@ fn joint_draw_right_marginal(
 
         match &jp.marginal_type {
             MarginalType::Histogram => {
+                if jp.bins > crate::plot::histogram::MAX_BINS {
+                    let max = crate::plot::histogram::MAX_BINS;
+                    scene.warn(
+                        "count.capped",
+                        format!(
+                            "joint bins is {}, over the limit of {max}; {max} are drawn",
+                            jp.bins
+                        ),
+                    );
+                }
                 let bins = joint_histogram_bins(&ys, y_lo, y_hi, jp.bins);
                 let max_c = bins.iter().map(|b| b.2).max().unwrap_or(1).max(1) as f64;
                 for (b0, b1, count) in &bins {
@@ -21463,6 +21512,7 @@ fn add_radar(rp: &crate::plot::radar::RadarPlot, scene: &mut Scene, computed: &C
     use std::f64::consts::PI;
 
     let n = rp.axes.len();
+    let grid_lines = capped_count(scene, "radar grid_lines", rp.grid_lines);
     if n < 3 {
         return;
     }
@@ -21569,8 +21619,8 @@ fn add_radar(rp: &crate::plot::radar::RadarPlot, scene: &mut Scene, computed: &C
         // radial axis's tick labels, so the whole loop runs inside one tick-font
         // group rather than opening a new one per ring.
         start_tick_font(scene, computed);
-        for k in 1..=rp.grid_lines {
-            let fr = k as f64 / rp.grid_lines as f64;
+        for k in 1..=grid_lines {
+            let fr = k as f64 / grid_lines as f64;
 
             let ring_d = if rp.circular_grid {
                 let r = round2(fr * radius);
@@ -21630,8 +21680,8 @@ fn add_radar(rp: &crate::plot::radar::RadarPlot, scene: &mut Scene, computed: &C
             for i in 0..n {
                 let th = angle(i);
                 let (perp_x, perp_y) = (-th.sin(), th.cos());
-                for k in 1..=rp.grid_lines {
-                    let fr = k as f64 / rp.grid_lines as f64;
+                for k in 1..=grid_lines {
+                    let fr = k as f64 / grid_lines as f64;
                     let (px, py) = axis_px(i, fr);
                     scene.add(Primitive::Line {
                         x1: round2(px - perp_x * tick_len / 2.0),
@@ -24647,9 +24697,10 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
     let cat10 = Palette::category10();
 
     // ── Grid rings ───────────────────────────────────────────────────────────
-    if rp.show_grid && rp.grid_lines > 0 {
-        for k in 1..=rp.grid_lines {
-            let gr = max_r * k as f64 / rp.grid_lines as f64;
+    let grid_lines = capped_count(scene, "rose grid_lines", rp.grid_lines);
+    if rp.show_grid && grid_lines > 0 {
+        for k in 1..=grid_lines {
+            let gr = max_r * k as f64 / grid_lines as f64;
             let d = format!(
                 "M {:.2},{:.2} A {gr:.2},{gr:.2} 0 1,0 {:.2},{:.2} \
                  A {gr:.2},{gr:.2} 0 1,0 {:.2},{:.2} Z",
@@ -25685,10 +25736,21 @@ pub fn waffle_legend_label(
 }
 
 fn add_waffle(wp: &WafflePlot, scene: &mut Scene, computed: &ComputedLayout) {
-    let n_cells = wp.rows * wp.cols;
-    if n_cells == 0 {
+    if wp.rows == 0 || wp.cols == 0 {
         return;
     }
+    let Some(n_cells) = wp.drawable_cells() else {
+        scene.warn(
+            "waffle.too_many_cells",
+            format!(
+                "a waffle grid of {} x {} cells is over the limit of {} cells and is not drawn",
+                wp.rows,
+                wp.cols,
+                crate::plot::waffle::MAX_WAFFLE_CELLS
+            ),
+        );
+        return;
+    };
 
     // Assign cells using Largest Remainder rounding
     let values: Vec<f64> = wp.categories.iter().map(|c| c.value).collect();
@@ -25866,11 +25928,12 @@ fn parse_hex_color(hex_str: &str) -> (u8, u8, u8) {
 
 /// Render a horizon chart.  Not pixel-space: uses standard x-axis, row-based y positions.
 fn add_horizon(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLayout) {
+    let n_bands = capped_count(scene, "horizon n_bands", hp.n_bands);
     let n = hp.series.len();
     if n == 0 {
         return;
     }
-    if hp.n_bands == 0 {
+    if n_bands == 0 {
         return;
     }
 
@@ -25899,12 +25962,12 @@ fn add_horizon(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLayout) {
 
         // --- Positive bands ---
         let (pr, pg, pb) = parse_hex_color(&series.pos_color);
-        for band in 1..=hp.n_bands {
+        for band in 1..=n_bands {
             let band_lo = (band - 1) as f64 * pos_bw;
             let band_hi = band as f64 * pos_bw;
 
             // Opacity: lightest band has alpha 1/n_bands, darkest has alpha 1.0
-            let alpha = band as f64 / hp.n_bands as f64;
+            let alpha = band as f64 / n_bands as f64;
             // BW mode: positive/negative bands occupy the same pixel space
             // (that's the horizon-chart folding technique), so color alone
             // distinguishes sign here — force two fixed, distinct greys
@@ -25989,10 +26052,10 @@ fn add_horizon(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLayout) {
         let has_negatives = series.y.iter().any(|&v| v < hp.baseline);
         if has_negatives {
             let (nr, ng, nb) = parse_hex_color(&series.neg_color);
-            for band in 1..=hp.n_bands {
+            for band in 1..=n_bands {
                 let band_lo = (band - 1) as f64 * neg_bw;
 
-                let alpha = band as f64 / hp.n_bands as f64;
+                let alpha = band as f64 / n_bands as f64;
                 let color_str = if computed.bw_mode {
                     "#888888".to_string()
                 } else {
@@ -26083,6 +26146,7 @@ fn add_horizon(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLayout) {
 ///
 /// Must be called AFTER `ClipEnd` so text in the right margin is not clipped.
 fn add_horizon_annots(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLayout) {
+    let n_bands = hp.drawn_bands();
     if !hp.show_value_labels {
         return;
     }
@@ -26108,7 +26172,7 @@ fn add_horizon_annots(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLa
         let row_baseline_px = y_center_px + cell_h_px * 0.5;
         let row_h_px = cell_h_px;
 
-        let pos_scale = pos_bw * hp.n_bands as f64;
+        let pos_scale = pos_bw * n_bands as f64;
         let has_pos = series.y.iter().any(|&v| v > hp.baseline + 1e-12);
         let has_neg = series.y.iter().any(|&v| v < hp.baseline - 1e-12);
 
@@ -26168,7 +26232,7 @@ fn add_horizon_annots(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLa
         }
 
         if has_neg {
-            let neg_scale = neg_bw * hp.n_bands as f64;
+            let neg_scale = neg_bw * n_bands as f64;
             let val_str = TickFormat::Auto.format(neg_scale);
             if hp.show_sign_colors {
                 let (nr, ng, nb) = parse_hex_color(&series.neg_color);

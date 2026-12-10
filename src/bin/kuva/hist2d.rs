@@ -22,12 +22,15 @@ pub struct Hist2dArgs {
     #[arg(long)]
     pub y: Option<ColSpec>,
 
-    /// Number of bins on the X axis (default: 10).
-    #[arg(long, default_value_t = 10)]
+    /// Number of bins on the X axis (default: 10). `--bins-x` times `--bins-y`
+    /// may be at most 1,000,000.
+    #[arg(long, default_value_t = 10,
+          value_parser = crate::layout_args::count_in::<1, { kuva::plot::histogram2d::MAX_CELLS }>)]
     pub bins_x: usize,
 
     /// Number of bins on the Y axis (default: 10).
-    #[arg(long, default_value_t = 10)]
+    #[arg(long, default_value_t = 10,
+          value_parser = crate::layout_args::count_in::<1, { kuva::plot::histogram2d::MAX_CELLS }>)]
     pub bins_y: usize,
 
     /// Color map (default: viridis). Run `kuva hist2d --help` for accepted names.
@@ -73,6 +76,17 @@ fn parse_colorbar_tick_format(name: &str) -> TickFormat {
 use crate::data::parse_colormap;
 
 pub fn run(args: Hist2dArgs) -> Result<(), String> {
+    use kuva::plot::histogram2d::MAX_CELLS;
+    if args
+        .bins_x
+        .checked_mul(args.bins_y)
+        .is_none_or(|n| n > MAX_CELLS)
+    {
+        return Err(format!(
+            "--bins-x {} by --bins-y {} is over the {MAX_CELLS} bin limit",
+            args.bins_x, args.bins_y
+        ));
+    }
     let proj: Vec<ColSpec> = vec![
         args.x.clone().unwrap_or(ColSpec::Index(0)),
         args.y.clone().unwrap_or(ColSpec::Index(1)),

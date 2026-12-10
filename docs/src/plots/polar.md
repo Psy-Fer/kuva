@@ -228,7 +228,7 @@ kuva polar pattern.tsv --r gain_dbi --theta angle --mode line \
 | `--mode <MODE>` | `scatter` | `scatter` or `line` |
 | `--r-max <F>` | auto | Maximum radial extent |
 | `--r-min <F>` | `0` | Value mapped to the plot centre; use a negative value for dB-scale data |
-| `--theta-divisions <N>` | `12` | Angular grid spokes |
+| `--theta-divisions <N>` | `12` | Angular grid spokes (at most 1,000) |
 | `--theta-start <DEG>` | `0.0` | Where θ=0 appears (CW from north) |
 | `--legend` | off | Show legend |
 

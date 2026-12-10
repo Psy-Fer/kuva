@@ -1658,7 +1658,7 @@ impl Layout {
                 if wp.legend_label.is_some() {
                     has_legend = true;
                     let total: f64 = wp.categories.iter().map(|c| c.value).sum();
-                    let n_cells = wp.rows * wp.cols;
+                    let n_cells = wp.drawable_cells().unwrap_or(0);
                     // Use largest-remainder counts to compute annotated label lengths
                     let counts = crate::render::render::waffle_largest_remainder(
                         &wp.categories.iter().map(|c| c.value).collect::<Vec<_>>(),

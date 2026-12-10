@@ -24,8 +24,8 @@ pub struct HorizonArgs {
     #[arg(long)]
     pub group_col: Option<ColSpec>,
 
-    /// Number of color bands (default: 3).
-    #[arg(long)]
+    /// Number of color bands (default: 3, at most 1,000).
+    #[arg(long, value_parser = crate::layout_args::count_in::<1, { kuva::render::render_utils::MAX_COUNT_OPTION }>)]
     pub n_bands: Option<usize>,
 
     /// Per-row pixel height.

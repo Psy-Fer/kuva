@@ -1286,6 +1286,16 @@ fn parse_label_overlap(s: &str) -> Option<AxisLabelOverlap> {
     }
 }
 
+/// Parse a count flag that has to be a whole number from `MIN` to `MAX`. The
+/// count flags (bins, levels, bands, grid lines) size loops and allocations, so
+/// a huge value is refused here, before anything is read or drawn.
+pub(crate) fn count_in<const MIN: usize, const MAX: usize>(s: &str) -> Result<usize, String> {
+    match s.parse::<usize>() {
+        Ok(n) if (MIN..=MAX).contains(&n) => Ok(n),
+        _ => Err(format!("must be a whole number from {MIN} to {MAX}")),
+    }
+}
+
 /// Reject a `fixed:N` tick format whose N isn't a whole number from 0 to
 /// `MAX_FIXED_DECIMALS`, before anything is read or drawn. Other values pass
 /// through unchanged; `parse_tick_format` ignores ones it doesn't know.

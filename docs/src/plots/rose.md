@@ -208,7 +208,7 @@ kuva rose data.tsv --inner-radius 0.3 -o donut_rose.svg
 | `--start-angle <DEG>` | `0` | Start angle clockwise from north |
 | `--no-clockwise` | — | Lay out sectors counterclockwise |
 | `--no-grid` | — | Hide concentric grid rings |
-| `--grid-lines <N>` | `4` | Number of concentric grid rings |
+| `--grid-lines <N>` | `4` | Number of concentric grid rings (at most 1,000) |
 | `--no-labels` | — | Hide sector labels around the perimeter |
 | `--show-values` | — | Show value labels at the tip of each sector |
 | `--compass` | — | Replace labels with compass directions (N, NE, E, …) |

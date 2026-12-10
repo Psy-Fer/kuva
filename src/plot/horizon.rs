@@ -136,7 +136,9 @@ impl HorizonPlot {
         self
     }
 
-    /// Set the number of color bands. Default: 3.
+    /// Set the number of color bands. Default: 3. At most
+    /// [`MAX_COUNT_OPTION`](crate::render::render_utils::MAX_COUNT_OPTION)
+    /// (1,000) are drawn; a larger count adds a `count.capped` warning.
     pub fn with_n_bands(mut self, n: usize) -> Self {
         self.n_bands = n.max(1);
         self
@@ -182,6 +184,14 @@ impl HorizonPlot {
         self
     }
 
+    /// Bands drawn per row: `n_bands`, at most
+    /// [`MAX_COUNT_OPTION`](crate::render::render_utils::MAX_COUNT_OPTION).
+    /// Each band is one pass over every point of a series.
+    pub fn drawn_bands(&self) -> usize {
+        self.n_bands
+            .min(crate::render::render_utils::MAX_COUNT_OPTION)
+    }
+
     /// Number of series.
     pub fn n_series(&self) -> usize {
         self.series.len()
@@ -197,10 +207,10 @@ impl HorizonPlot {
                 .map(|&v| (v - self.baseline).max(0.0))
                 .fold(0.0_f64, f64::max)
         });
-        if vmax <= 0.0 || self.n_bands == 0 {
+        if vmax <= 0.0 || self.drawn_bands() == 0 {
             1.0
         } else {
-            vmax / self.n_bands as f64
+            vmax / self.drawn_bands() as f64
         }
     }
 
@@ -213,10 +223,10 @@ impl HorizonPlot {
                 .map(|&v| (self.baseline - v).max(0.0))
                 .fold(0.0_f64, f64::max)
         });
-        if vmax <= 0.0 || self.n_bands == 0 {
+        if vmax <= 0.0 || self.drawn_bands() == 0 {
             1.0
         } else {
-            vmax / self.n_bands as f64
+            vmax / self.drawn_bands() as f64
         }
     }
 

@@ -253,7 +253,9 @@ impl ContourPlot {
     ///
     /// Levels are distributed evenly within the z data range, excluding the
     /// minimum and maximum. Ignored when explicit levels are set via
-    /// [`with_levels`](Self::with_levels).
+    /// [`with_levels`](Self::with_levels). At most
+    /// [`MAX_COUNT_OPTION`](crate::render::render_utils::MAX_COUNT_OPTION)
+    /// (1,000) levels are drawn; a larger count adds a `count.capped` warning.
     pub fn with_n_levels(mut self, n: usize) -> Self {
         self.n_levels = n;
         self
@@ -326,6 +328,9 @@ impl ContourPlot {
     }
 
     /// Compute effective iso-levels (respects explicit `levels` or auto from `n_levels`).
+    /// Automatic levels are limited to
+    /// [`MAX_COUNT_OPTION`](crate::render::render_utils::MAX_COUNT_OPTION) (1,000);
+    /// an explicit `levels` list is used as given.
     pub fn effective_levels(&self) -> Vec<f64> {
         if !self.levels.is_empty() {
             return self.levels.clone();
@@ -334,7 +339,9 @@ impl ContourPlot {
         if z_min >= z_max || self.n_levels == 0 {
             return vec![];
         }
-        let n = self.n_levels;
+        let n = self
+            .n_levels
+            .min(crate::render::render_utils::MAX_COUNT_OPTION);
         (0..n)
             .map(|i| z_min + (i as f64 + 1.0) / (n as f64 + 1.0) * (z_max - z_min))
             .collect()

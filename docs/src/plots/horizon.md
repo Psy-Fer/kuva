@@ -196,7 +196,7 @@ Horizon chart — compact stacked time-series that folds values into colored ban
 | `--x-col <COL>` | `0` | X-axis (time or sequence) column |
 | `--value-col <COL>` | `1` | Numeric value column |
 | `--group-col <COL>` | — | Series/group column; one row per unique value |
-| `--n-bands <N>` | `3` | Number of color bands to fold into |
+| `--n-bands <N>` | `3` | Number of color bands to fold into (1 to 1,000) |
 | `--row-height <PX>` | auto | Height in pixels of each series row |
 | `--baseline <F>` | `0.0` | Zero-line value; values below are negative (cool colors) |
 | `--value-labels` | off | Show scale annotations at the right end of each row |

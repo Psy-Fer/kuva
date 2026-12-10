@@ -194,7 +194,7 @@ Waffle chart — proportional grid of filled squares (or circles), one cell per 
 | `--label-col <COL>` | `0` | Category label column |
 | `--value-col <COL>` | `1` | Proportional value column |
 | `--color-col <COL>` | — | Per-category color column (CSS strings); defaults to category10 palette |
-| `--rows <N>` | `10` | Number of grid rows |
+| `--rows <N>` | `10` | Number of grid rows (rows times columns at most 1,000,000) |
 | `--cols <N>` | `10` | Number of grid columns |
 | `--gap <F>` | `0.1` | Gap between cells as a fraction of cell size |
 | `--shape <SHAPE>` | `square` | Cell shape: `square` or `circle` |

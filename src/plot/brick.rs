@@ -194,11 +194,13 @@ pub enum StrigarIssue {
 /// Most bricks one STRIGAR row may expand to. Well above the longest
 /// repeat tracts seen in long-read data; a row over it is rejected with
 /// [`StrigarIssue::TooManyBricks`].
-pub const MAX_STRIGAR_ROW_BRICKS: usize = 1_000_000;
+pub const MAX_STRIGAR_ROW_BRICKS: usize = 100_000;
 
 /// Most bricks all STRIGAR rows of one plot may expand to together. Rows that
-/// would pass it are rejected with [`StrigarIssue::PlotTooLarge`].
-pub const MAX_STRIGAR_PLOT_BRICKS: usize = 20_000_000;
+/// would pass it are rejected with [`StrigarIssue::PlotTooLarge`]. Each brick
+/// is one to three scene elements when drawn (about 400 bytes to 1.2 KB while
+/// rendering), so this keeps a plot at the limit to a few hundred megabytes.
+pub const MAX_STRIGAR_PLOT_BRICKS: usize = 500_000;
 
 impl StrigarIssue {
     /// The row the issue is about.

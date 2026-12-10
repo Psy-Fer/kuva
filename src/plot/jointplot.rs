@@ -319,7 +319,9 @@ impl JointPlot {
         self.marginal_gap = g;
         self
     }
-    /// Set the number of histogram bins. Default `20`.
+    /// Set the number of histogram bins. Default `20`. At most
+    /// [`MAX_BINS`](crate::plot::histogram::MAX_BINS) (10,000) are drawn; a
+    /// larger count adds a `count.capped` warning.
     pub fn with_bins(mut self, n: usize) -> Self {
         self.bins = n;
         self

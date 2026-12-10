@@ -1,3 +1,4 @@
+use crate::render::render_utils::MAX_COUNT_OPTION;
 use std::sync::Arc;
 
 use crate::plot::bar::BarPlot;
@@ -1599,7 +1600,7 @@ impl Plot {
             Plot::Histogram2d(h) => h.bins.iter().map(|r| r.len()).sum::<usize>() + 10,
             Plot::Violin(v) => v.groups.len() * 20 + 10,
             Plot::Bar(b) => b.groups.iter().map(|g| g.bars.len()).sum::<usize>() * 2 + 10,
-            Plot::Histogram(h) => h.bins * 2 + 10,
+            Plot::Histogram(h) => h.bins.min(crate::plot::histogram::MAX_BINS) * 2 + 10,
             Plot::Brick(b) => {
                 let rows = if b.strigar_exp.is_some() {
                     b.strigar_exp.as_ref().map_or(0, |e| e.len())
@@ -1668,27 +1669,29 @@ impl Plot {
             }
             Plot::Network(n) => n.nodes.len() * 2 + n.edges.len() * 3 + 20,
             Plot::Radar(r) => {
-                r.series.len() * (r.axes.len() + 2) + r.grid_lines * r.axes.len() + 30
+                r.series.len() * (r.axes.len() + 2)
+                    + r.grid_lines.min(MAX_COUNT_OPTION) * r.axes.len()
+                    + 30
             }
             Plot::Streamgraph(sg) => sg.series.len() * (sg.x.len() * 3 + 2) + 20,
-            Plot::Hexbin(hb) => hb.n_bins * hb.n_bins / 2,
+            Plot::Hexbin(hb) => hb.n_bins.saturating_mul(hb.n_bins) / 2,
             Plot::Treemap(tm) => tm.node_count() * 3 + 10,
             Plot::Sunburst(sb) => sb.node_count() * 2 + 10,
             Plot::Bump(bp) => bp.total_series_count() * bp.n_time_points() * 3 + 20,
             Plot::Funnel(fp) => fp.stage_count() * 6 + 20,
             Plot::Rose(rp) => {
                 rp.n_sectors() * rp.series.len().max(1) * 2
-                    + rp.grid_lines * 2
+                    + rp.grid_lines.min(MAX_COUNT_OPTION) * 2
                     + rp.n_sectors()
                     + 20
             }
             Plot::Calendar(cp) => cp.data.len() + 100,
             Plot::Pyramid(pp) => pp.series.len() * pp.n_groups() * 4 + 20,
-            Plot::Waffle(wp) => wp.rows * wp.cols + 10,
+            Plot::Waffle(wp) => wp.drawable_cells().unwrap_or(0) + 10,
             Plot::Horizon(hp) => {
                 let n = hp.series.len();
                 let pts_per_series = hp.series.first().map(|s| s.x.len()).unwrap_or(100);
-                n * hp.n_bands * 2 * pts_per_series / 10 + 20
+                n * hp.n_bands.min(MAX_COUNT_OPTION) * 2 * pts_per_series / 10 + 20
             }
             Plot::Gantt(gp) => gp.tasks.len() * 5 + 20,
             Plot::Text(tp) => tp.body.lines().count() * 2 + 10,

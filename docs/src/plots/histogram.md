@@ -331,7 +331,7 @@ Frequency histogram from one or more numeric columns.
 | `--value-col <COL>` | `0` | Value column (single-column mode) |
 | `--y <COL>[,<COL>…]` | — | Comma-separated columns; overlays one histogram per column over a shared x-range (overrides `--value-col`) |
 | `--color <CSS>` | `steelblue` | Bar fill color (single-column mode) |
-| `--bins <N>` | `10` | Number of bins (ignored when `--bin-method` is set) |
+| `--bins <N>` | `10` | Number of bins, 1 to 10,000 (ignored when `--bin-method` is set) |
 | `--bin-method <RULE>` | — | Auto bin count: `sturges`, `scott`, or `fd`; overrides `--bins` |
 | `--normalize` | off | Scale so the tallest bar is 1 (relative frequency) |
 | `--density` | off | Scale to a probability density (bar area = 1); each `--y` column is its own density, a `--stacked` stack shares one, and `--cumulative` gives the empirical CDF |

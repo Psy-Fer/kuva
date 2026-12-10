@@ -40,6 +40,7 @@ The one-call helpers (`render_to_svg`, `render_to_png`, `render_to_raster`, `ren
 | `calendar.period_skipped` | A calendar period has a start or end that is not a valid `YYYY-MM-DD` date, or ends before it starts. The period is not drawn; the others are. One warning per period. See [Calendar Heatmap](../plots/calendar.md). |
 | `chord.not_square` | A chord matrix has a row whose length differs from the number of rows. The chord diagram is not drawn. See [Chord Diagram](../plots/chord.md). |
 | `clustermap.not_clustered` | A clustermap axis asked for clustering has more than `MAX_CLUSTER_LEAVES` (2,000) rows or columns. That axis keeps its data order with no dendrogram. See [Clustermap](../plots/clustermap.md). |
+| `count.capped` | A count given to a plot is over its limit, and the limit is drawn instead. The limit is `MAX_COUNT_OPTION` (1,000) for polar `theta_divisions` and `r_grid_lines`, the `grid_lines` of radar, rose, ternary and 3D plots, contour `n_levels` and horizon `n_bands`, and `MAX_BINS` (10,000) for histogram and joint-plot bins. The message names the count. |
 | `hexbin.z_mismatch` | A `HexbinPlot` reducing `z` (any `ZReduce` but `Count`) has a different number of `z` values from points. Points past the end of `z` are left out of the hexagons and the colour bar; extra `z` values are ignored. |
 | `labels.repel_skipped` | More than `MAX_REPEL_LABELS` (1,000) labels asked for repulsion (scatter, volcano or Manhattan `LabelStyle::Repel`, or network `with_repel_labels`). The labels are drawn without repulsion. See [Scatter Plot](../plots/scatter.md). |
 | `network.layout_fallback` | A network using the Kamada-Kawai layout has a connected component of more than `MAX_KAMADA_KAWAI_NODES` (1,000) nodes. That component is laid out with the force-directed layout. See [Network Plot](../plots/network.md). |
@@ -47,6 +48,7 @@ The one-call helpers (`render_to_svg`, `render_to_png`, `render_to_raster`, `ren
 | `sankey.order_partial` | Sankey crossing reduction on an alluvial diagram would have to score more alluvium-axis cells than its work budget (2,000,000) to try every rotation of the node cycle, so it scored only some evenly spaced rotations. The order may have more crossings than a full search would find. See [Sankey Diagram](../plots/sankey.md#limits). |
 | `sankey.order_skipped` | Sankey crossing reduction was asked for, but the diagram has more than `MAX_CROSSING_REDUCTION_NODES` (500) nodes, or an alluvial diagram has more than `MAX_CROSSING_REDUCTION_CELLS` (2,000,000) axes times alluvia. Nodes keep input order. See [Sankey Diagram](../plots/sankey.md#limits). |
 | `swarm.budget` | A beeswarm (strip plot `with_swarm`, or a box or violin swarm overlay) tried `MAX_SWARM_CANDIDATE_CHECKS` (20,000,000) positions in one group and stopped. The remaining points are drawn on the centre line. See [Strip Plot](../plots/strip.md). |
+| `waffle.too_many_cells` | A waffle grid has more than `MAX_WAFFLE_CELLS` (1,000,000) cells (`rows` times `cols`). The grid is not drawn; the legend still lists the categories, with zero cells each. See [Waffle Chart](../plots/waffle.md). |
 
 ## Limits that are errors
 
@@ -58,6 +60,7 @@ A few inputs are refused outright rather than drawn differently:
 - **CLI parquet input.** A parquet file may give at most 100,000,000 cells (rows times selected columns) and 2 GiB of cell text. A parquet file declares its own row count, and its encodings can describe millions of rows in a few bytes, so a small file can expand to far more data than its size suggests. See [Parquet input](../cli/index.md#parquet-input).
 - **Fonts.** Collections over 1,024 faces, or listing a face twice, fail to register, and so do files over 512 MiB or with more name records than the limits allow. See [Fonts](./fonts.md#limits).
 - **CLI terminal size.** `--term-width` may be at most 2000 and `--term-height` at most 1000.
+- **CLI counts.** `histogram --bins` may be at most 10,000. `hist2d --bins-x` and `--bins-y` must be at least 1, and their product at most 1,000,000. `contour --levels`, `horizon --n-bands`, `polar --theta-divisions` and the `--grid-lines` of `radar`, `rose`, `ternary`, `scatter3d`, `surface3d` and `quiver3d` may be at most 1,000; `--levels` and `--n-bands` must be at least 1. `waffle --rows` times `--cols` may be at most 1,000,000.
 
 ## Size limits that change the output
 
@@ -65,6 +68,7 @@ These print nothing to `Scene::warnings`; the output just leaves the oversized p
 
 - **PNG text.** A glyph bitmap with more pixels than four times the canvas (or 1,000,000 on a small canvas) is not drawn. Only a font size far beyond the canvas reaches it.
 - **PNG math** (`typst-math`). A typeset `$...$` label whose image would have more than `MAX_MATH_PIXMAP_PIXELS` (2^24, for example 8,192 x 2,048) pixels is drawn as plain Unicode text instead, with a one-time message on stderr. SVG and PDF output are not limited this way.
+- **2D histogram grid.** `Histogram2D::with_data` makes at most `histogram2d::MAX_CELLS` (1,000,000) bins: `bins_x` is limited to that, then `bins_y` to `MAX_CELLS / bins_x`. A bin count of 0 is used as 1.
 - **Terminal size.** `TerminalBackend` draws at most `MAX_TERM_COLS` x `MAX_TERM_ROWS` (2000 x 1000) cells, and `Layout::with_term_rows` keeps at most 1000; larger sizes are drawn at the limit.
 - **Fonts.** A registered TrueType face with a glyph built from more than 1,024 outlines draws as DejaVu Sans. See [Fonts](./fonts.md#limits).
 

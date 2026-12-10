@@ -203,12 +203,16 @@ impl PolarPlot {
     }
 
     /// Set the number of concentric radial grid circles.
+    /// At most [`MAX_COUNT_OPTION`](crate::render::render_utils::MAX_COUNT_OPTION)
+    /// (1,000) are drawn; a larger count adds a `count.capped` warning.
     pub fn with_r_grid_lines(mut self, n: usize) -> Self {
         self.r_grid_lines = Some(n);
         self
     }
 
     /// Set the number of angular spoke divisions (default 12 = every 30°).
+    /// At most [`MAX_COUNT_OPTION`](crate::render::render_utils::MAX_COUNT_OPTION)
+    /// (1,000) are drawn; a larger count adds a `count.capped` warning.
     pub fn with_theta_divisions(mut self, n: usize) -> Self {
         self.theta_divisions = n;
         self

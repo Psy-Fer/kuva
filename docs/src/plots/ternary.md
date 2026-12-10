@@ -132,7 +132,7 @@ kuva ternary data.tsv --a counts_a --b counts_b --c counts_c \
 | `--b-label <S>` | `B` | Bottom-left vertex label |
 | `--c-label <S>` | `C` | Bottom-right vertex label |
 | `--normalize` | off | Auto-normalize each row (a+b+c=1) |
-| `--grid-lines <N>` | `5` | Grid lines per axis |
+| `--grid-lines <N>` | `5` | Grid lines per axis (at most 1,000) |
 | `--legend` | off | Show legend |
 
 **See also:** [Polar Plot](./polar.md) for another non-Cartesian coordinate system.

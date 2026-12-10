@@ -29,8 +29,8 @@ pub struct HistogramArgs {
     #[arg(long)]
     pub color: Option<String>,
 
-    /// Number of bins (default: 10). Ignored when --bin-method is set.
-    #[arg(long)]
+    /// Number of bins (default: 10, at most 10,000). Ignored when --bin-method is set.
+    #[arg(long, value_parser = crate::layout_args::count_in::<1, { kuva::plot::histogram::MAX_BINS }>)]
     pub bins: Option<usize>,
 
     /// Automatic bin-count rule, overriding --bins: sturges, scott, or fd
