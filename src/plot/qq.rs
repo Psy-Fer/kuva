@@ -19,6 +19,20 @@ pub struct QQGroup {
     pub color: Option<String>,
 }
 
+impl QQGroup {
+    /// The finite values of [`data`](Self::data), the ones a normal-mode
+    /// plot draws. NaN and infinite values have no place on the axes and are
+    /// skipped (genomic mode keeps only p-values in (0, 1], which excludes
+    /// them too).
+    pub fn finite_data(&self) -> Vec<f64> {
+        self.data
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .collect()
+    }
+}
+
 /// Builder for a Q-Q plot.
 ///
 /// Two modes:

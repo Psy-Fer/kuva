@@ -11,6 +11,8 @@ Two modes are available:
 | **Normal** | Theoretical standard-normal quantiles | Sample quantiles | Normality checks, tail shape, comparing distributions |
 | **Genomic** | Expected −log₁₀(p) | Observed −log₁₀(p) | GWAS p-value calibration, λ inflation |
 
+NaN and infinite values are skipped in normal mode, so the plot is the one drawn without them. Genomic mode only uses p-values in (0, 1].
+
 ---
 
 ## Normal Q-Q

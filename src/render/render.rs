@@ -5893,11 +5893,7 @@ fn add_survival(
     }
 
     let cat10 = Palette::category10();
-    let t_max = sp
-        .groups
-        .iter()
-        .flat_map(|g| g.times.iter().copied())
-        .fold(0.0_f64, f64::max);
+    let t_max = crate::plot::survival::max_time(&sp.groups);
     if t_max <= 0.0 {
         return;
     }
@@ -6096,11 +6092,7 @@ fn add_survival_risk_table(
     use crate::plot::survival::n_at_risk;
     use crate::render::palette::Palette;
     let cat10 = Palette::category10();
-    let t_max = sp
-        .groups
-        .iter()
-        .flat_map(|g| g.times.iter().copied())
-        .fold(0.0_f64, f64::max);
+    let t_max = crate::plot::survival::max_time(&sp.groups);
 
     let rh = computed
         .fonts
@@ -12005,8 +11997,8 @@ fn add_qqplot(qp: &crate::plot::qq::QQPlot, computed: &ComputedLayout, scene: &m
         QQMode::Normal => {
             for (gi, group) in qp.groups.iter().enumerate() {
                 let color = resolve_color(group, gi);
-                let mut sorted = group.data.clone();
-                sorted.sort_by(|a, b| a.nan_cmp(b));
+                let mut sorted = group.finite_data();
+                sorted.sort_by(f64::total_cmp);
                 let n = sorted.len();
                 if n == 0 {
                     continue;

@@ -3665,6 +3665,21 @@ fn stack_axis(
 /// span `hi - lo` of any range made of two such ends is still finite.
 pub(crate) const MAX_LINEAR_AXIS_END: f64 = f64::MAX / 2.0;
 
+/// Largest pixel coordinate, either side of zero, that the `map_*` functions
+/// return. A value far outside the axis range (an arrow tip a million plot
+/// widths away, or data near `f64::MAX` past a clamped axis end) would
+/// otherwise map to an infinite coordinate, and lines or paths through it come
+/// out as `inf` and `NaN`. 1e9 is far off any canvas and still fits in an
+/// `i32`, which some rasterisers convert to. A line to a clamped point keeps
+/// its start, but its direction can change when only one coordinate is
+/// clamped; only points at least this far off the canvas are affected.
+pub const MAX_PIXEL_COORD: f64 = 1e9;
+
+#[inline(always)]
+fn clamp_px(v: f64) -> f64 {
+    v.clamp(-MAX_PIXEL_COORD, MAX_PIXEL_COORD)
+}
+
 /// Make a resolved axis range finite. Data, padding, nice rounding or bracket
 /// growth near `f64::MAX`, or an infinite value passed through the library API,
 /// can leave an end at infinity, and the tick, mapping and stacking code
@@ -5083,6 +5098,11 @@ impl ComputedLayout {
 
     #[inline(always)]
     pub fn map_x(&self, x: f64) -> f64 {
+        clamp_px(self.map_x_unclamped(x))
+    }
+
+    #[inline(always)]
+    fn map_x_unclamped(&self, x: f64) -> f64 {
         if self.log_x {
             self.x_offset + x.max(1e-10).log10() * self.x_scale
         } else if let Some(b) = self.x_break_px {
@@ -5100,6 +5120,11 @@ impl ComputedLayout {
 
     #[inline(always)]
     pub fn map_y(&self, y: f64) -> f64 {
+        clamp_px(self.map_y_unclamped(y))
+    }
+
+    #[inline(always)]
+    fn map_y_unclamped(&self, y: f64) -> f64 {
         if self.log_y {
             self.y_offset - y.max(1e-10).log10() * self.y_scale
         } else if let Some(b) = self.y_break_px {
@@ -5116,6 +5141,10 @@ impl ComputedLayout {
     }
 
     pub fn map_y2(&self, y: f64) -> f64 {
+        clamp_px(self.map_y2_unclamped(y))
+    }
+
+    fn map_y2_unclamped(&self, y: f64) -> f64 {
         if let Some((y2_min, y2_max)) = self.y2_range {
             let ph = self.plot_height();
             if self.log_y2 {
@@ -5133,6 +5162,10 @@ impl ComputedLayout {
 
     /// Map a value on the secondary X-axis (drawn on top) to a pixel X coordinate.
     pub fn map_x2(&self, x: f64) -> f64 {
+        clamp_px(self.map_x2_unclamped(x))
+    }
+
+    fn map_x2_unclamped(&self, x: f64) -> f64 {
         if let Some((x2_min, x2_max)) = self.x2_range {
             let pw = self.plot_width();
             if self.log_x2 {

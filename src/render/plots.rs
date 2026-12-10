@@ -1283,11 +1283,7 @@ impl Plot {
                 if sp.groups.is_empty() {
                     return None;
                 }
-                let t_max = sp
-                    .groups
-                    .iter()
-                    .flat_map(|g| g.times.iter().copied())
-                    .fold(0.0_f64, f64::max);
+                let t_max = crate::plot::survival::max_time(&sp.groups);
                 if t_max <= 0.0 {
                     return None;
                 }
@@ -1405,7 +1401,9 @@ impl Plot {
                 }
                 match qp.mode {
                     QQMode::Normal => {
-                        let n_max = qp.groups.iter().map(|g| g.data.len()).max().unwrap_or(0);
+                        let finite: Vec<Vec<f64>> =
+                            qp.groups.iter().map(|g| g.finite_data()).collect();
+                        let n_max = finite.iter().map(Vec::len).max().unwrap_or(0);
                         if n_max == 0 {
                             return None;
                         }
@@ -1413,11 +1411,9 @@ impl Plot {
                         let th_max = probit(1.0 - 0.5 / n_max as f64);
                         let mut y_min = f64::INFINITY;
                         let mut y_max = f64::NEG_INFINITY;
-                        for g in &qp.groups {
-                            for &v in &g.data {
-                                y_min = y_min.min(v);
-                                y_max = y_max.max(v);
-                            }
+                        for &v in finite.iter().flatten() {
+                            y_min = y_min.min(v);
+                            y_max = y_max.max(v);
                         }
                         if !y_min.is_finite() {
                             return None;

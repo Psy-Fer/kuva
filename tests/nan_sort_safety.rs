@@ -11,8 +11,10 @@ use kuva::plot::pareto::ParetoPlot;
 use kuva::plot::phylo::PhyloTree;
 use kuva::plot::pr::{PrGroup, PrPlot};
 use kuva::plot::qq::QQPlot;
+use kuva::plot::quiver::QuiverPlot;
 use kuva::plot::quiver3d::Quiver3DPlot;
 use kuva::plot::roc::{RocGroup, RocPlot};
+use kuva::plot::scatter::ScatterPlot;
 use kuva::plot::scatter3d::Scatter3DPlot;
 use kuva::plot::streamgraph::StreamgraphPlot;
 use kuva::plot::surface3d::Surface3DPlot;
@@ -139,6 +141,76 @@ fn quiver3d_with_overflowing_arrow_tips() {
     }
 }
 
+/// The 2D quiver had the same overflows as the 3D one: `x + u * scale` and
+/// the magnitude `sqrt(u * u + v * v)` reached inf for finite inputs, which
+/// put inf or NaN into the axis range, the arrow coordinates and the colour
+/// mapping (`inf / inf`).
+#[test]
+fn quiver_with_overflowing_arrow_tips() {
+    let cases: Vec<(&str, QuiverPlot)> = vec![
+        (
+            "far anchors, explicit scale",
+            QuiverPlot::new()
+                .with_arrows((0..20).map(|i| (1e308, i as f64, 1e308, 1.0)))
+                .with_scale(10.0),
+        ),
+        (
+            "tight bounds, explicit scale",
+            QuiverPlot::new()
+                .with_arrows((0..20).map(|i| (i as f64, i as f64, 1e308, 1.0)))
+                .with_scale(10.0)
+                .with_tight_bounds(),
+        ),
+        (
+            // Unsaturated, the tail is `x - inf` and the tip `-inf + inf = NaN`.
+            "explicit scale, middle pivot",
+            QuiverPlot::new()
+                .with_arrows((0..20).map(|i| (i as f64, i as f64, 1e308, -1e308)))
+                .with_scale(10.0)
+                .with_pivot(QuiverPivot::Middle),
+        ),
+        (
+            "auto scale, tip pivot",
+            QuiverPlot::new()
+                .with_arrows((0..20).map(|i| (extreme(i), i as f64, f64::MAX, -f64::MAX)))
+                .with_pivot(QuiverPivot::Tip),
+        ),
+        (
+            "magnitude colormap",
+            QuiverPlot::new()
+                .with_arrows((0..20).map(|i| {
+                    let u = if i % 2 == 0 { f64::MAX } else { 1.0 };
+                    (i as f64, (i % 4) as f64, u, u)
+                }))
+                .with_magnitude_colormap(ColorMap::Viridis, "|v|"),
+        ),
+        (
+            "absurd auto-scale fraction over a tiny vector",
+            QuiverPlot::new()
+                .with_arrows([(0.0, 0.0, 1e-150, 0.0), (1.0, 1.0, 0.0, 0.0)])
+                .with_auto_scale(1e300),
+        ),
+    ];
+    for (what, q) in cases {
+        let out = svg(Plot::Quiver(q));
+        assert!(out.contains("<path"), "{what}: no arrows drawn");
+        assert_no_nan(&out, what);
+    }
+}
+
+/// Data near `f64::MAX` lies past the clamped axis end (`f64::MAX / 2`), and
+/// mapping it to pixels overflowed to `inf`. Pixel coordinates are now
+/// clamped to `MAX_PIXEL_COORD`, so the point is drawn off the canvas.
+#[test]
+fn scatter_far_past_the_axis_end() {
+    for xs in [[1e308, f64::MAX], [-f64::MAX, f64::MAX], [0.0, f64::MAX]] {
+        let pts: Vec<(f64, f64)> = xs.iter().map(|&x| (x, 1.0)).collect();
+        let out = svg(Plot::Scatter(ScatterPlot::new().with_data(pts)));
+        assert_no_nan(&out, &format!("scatter {xs:?}"));
+        assert_eq!(out.matches("<circle").count(), 2, "{xs:?}");
+    }
+}
+
 /// 40 values with NaN mixed in: long enough for the std sorts' merge path.
 /// (Survival also used to spin forever on a NaN time: its tie scan relied on
 /// `t == t`.)
@@ -246,8 +318,67 @@ fn qq_with_nan_and_infinite_values() {
         let plot = QQPlot::new()
             .with_data("g", data.clone())
             .with_data("ok", vec![1.0, 2.0, 3.0]);
-        assert!(svg(Plot::QQ(plot)).contains("<svg"), "{what}");
+        let out = svg(Plot::QQ(plot));
+        assert_no_nan(&out, what);
+        // Non-finite values are skipped: the plot is the one drawn without them.
+        let finite: Vec<f64> = data.into_iter().filter(|v| v.is_finite()).collect();
+        let n = finite.len();
+        let without = QQPlot::new()
+            .with_data("g", finite)
+            .with_data("ok", vec![1.0, 2.0, 3.0]);
+        assert_eq!(out, svg(Plot::QQ(without)), "{what}");
+        assert_eq!(out.matches("<circle").count(), n + 3, "{what}");
     }
+}
+
+/// A survival time of +inf or -inf can't be placed on the time axis. Like a
+/// NaN time it is dropped everywhere: the curve, censoring ticks, the risk
+/// table, the log-rank test and the axis range. The plot must match the one
+/// drawn without those rows.
+#[test]
+fn survival_drops_infinite_times() {
+    let times = vec![
+        1.0,
+        f64::INFINITY,
+        2.0,
+        3.0,
+        f64::NEG_INFINITY,
+        4.0,
+        f64::NAN,
+        5.0,
+        6.0,
+    ];
+    let events = vec![true, true, false, true, true, true, true, false, true];
+    let other_t = vec![1.5, 2.5, f64::INFINITY, 3.5, 7.0];
+    let other_e = vec![true, false, false, true, true];
+    let build = |t: Vec<f64>, e: Vec<bool>, t2: Vec<f64>, e2: Vec<bool>| {
+        Plot::Survival(
+            SurvivalPlot::new()
+                .with_group("a", t, e)
+                .with_group("b", t2, e2)
+                .with_risk_table(true)
+                .with_median_lines(true)
+                .with_logrank_pvalue(true)
+                .with_legend("group"),
+        )
+    };
+    let keep = |t: &[f64], e: &[bool]| -> (Vec<f64>, Vec<bool>) {
+        t.iter()
+            .zip(e)
+            .filter(|(t, _)| t.is_finite())
+            .map(|(&t, &e)| (t, e))
+            .unzip()
+    };
+    let out = svg(build(
+        times.clone(),
+        events.clone(),
+        other_t.clone(),
+        other_e.clone(),
+    ));
+    assert_no_nan(&out, "survival with infinite times");
+    let (t1, e1) = keep(&times, &events);
+    let (t2, e2) = keep(&other_t, &other_e);
+    assert_eq!(out, svg(build(t1, e1, t2, e2)));
 }
 
 /// Finding 01JdVHEq: the clustermap dendrograms sorted node depths with

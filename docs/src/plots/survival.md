@@ -6,6 +6,8 @@ KM curves are the standard tool in clinical trials, epidemiology, and any study 
 
 **Import path:** `kuva::plot::survival::{SurvivalPlot, KMGroup}`
 
+A NaN or infinite time can't be placed on the time axis, so that observation is left out of the curve, the censoring ticks, the number-at-risk table, the log-rank test and the axis range.
+
 ---
 
 ## Basic usage
