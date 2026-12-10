@@ -103,7 +103,7 @@ let plot = RaincloudPlot::new()
     .with_bandwidth(0.4);
 ```
 
-`.with_kde_samples(n)` controls how many points the KDE is evaluated at (default `200`). The default is adequate for most datasets.
+`.with_kde_samples(n)` controls how many points the KDE is evaluated at (default `200`). The default is adequate for most datasets. At most 10,000 (`MAX_KDE_SAMPLES`); a larger count is drawn as 10,000 and adds a `count.capped` warning.
 
 ---
 

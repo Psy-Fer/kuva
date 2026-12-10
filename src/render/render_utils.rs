@@ -957,10 +957,14 @@ pub(crate) fn usable_bandwidth(bandwidth: Option<f64>) -> Option<f64> {
 /// Uses a truncated kernel: for each evaluation point only the sorted values
 /// within 4*bandwidth contribute (Gaussian contribution beyond that is < 0.003%).
 /// This gives O(window × samples) instead of O(n × samples).
+///
+/// At most [`MAX_KDE_SAMPLES`](crate::plot::MAX_KDE_SAMPLES) points are
+/// evaluated, whatever `samples` asks for.
 pub fn simple_kde(values: &[f64], bandwidth: f64, samples: usize) -> Vec<(f64, f64)> {
     if values.is_empty() || samples == 0 || !(bandwidth.is_finite() && bandwidth > 0.0) {
         return Vec::new();
     }
+    let samples = samples.min(crate::plot::MAX_KDE_SAMPLES);
 
     let mut sorted = values.to_vec();
     sorted.sort_unstable_by(|a, b| a.nan_cmp(b));
@@ -1003,6 +1007,9 @@ pub fn simple_kde(values: &[f64], bandwidth: f64, samples: usize) -> Vec<(f64, f
 /// `reflect_lo` / `reflect_hi` control whether reflection is applied at each
 /// boundary; setting both to `false` with custom `lo`/`hi` gives a simple
 /// truncated evaluation range without reflection.
+///
+/// At most [`MAX_KDE_SAMPLES`](crate::plot::MAX_KDE_SAMPLES) points are
+/// evaluated, whatever `samples` asks for.
 pub fn simple_kde_reflect(
     values: &[f64],
     bandwidth: f64,
@@ -1016,6 +1023,7 @@ pub fn simple_kde_reflect(
     {
         return Vec::new();
     }
+    let samples = samples.min(crate::plot::MAX_KDE_SAMPLES);
 
     let reflect_threshold = 3.0 * bandwidth;
     let mut aug: Vec<f64> = Vec::with_capacity(values.len() * 3);

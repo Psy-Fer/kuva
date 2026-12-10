@@ -175,6 +175,8 @@ A period can also span more than a year — each period becomes one calendar row
 
 Each start and end must be a valid `YYYY-MM-DD` date, and a period may not end before it starts (a one-day period, start equal to end, is fine). A period that breaks either rule is not drawn, and rendering adds a `calendar.period_skipped` warning to the scene naming it. Only the first 10 rejected periods (`MAX_PERIOD_WARNINGS`) are named; one more warning counts the rest (see [Limits and Warnings](../reference/warnings.md)). Call `check_periods()` before rendering to get the problem as an error instead.
 
+All periods together, including the yearly periods made from the data, cover at most 36,600 days (`MAX_CALENDAR_DAYS`, about 100 years). Days past that are left out and rendering adds a `calendar.too_many_days` warning; `check_periods()` returns it as an error, and `kuva calendar` refuses such input.
+
 ## Aggregation modes
 
 | Variant | Behaviour |
@@ -272,7 +274,7 @@ let plot = CalendarPlot::new()
 | `with_period(label, start, end)` | — | Display a single named date range |
 | `with_periods(iter)` | — | Display multiple named date ranges |
 | `with_date_range(start, end)` | — | Unnamed single date range (label from start year) |
-| `check_periods()` | — | `Err` naming the first period with an invalid date or an end before its start |
+| `check_periods()` | — | `Err` naming the first period with an invalid date or an end before its start, or when the periods cover more than 36,600 days |
 | `with_week_start(ws)` | `Monday` | `WeekStart::Monday` (ISO) or `Sunday` (GitHub) |
 | `with_color_map(cmap)` | GitHub green | [`ColorMap`] variant for the value → color mapping |
 | `with_missing_color(color)` | `"#ebedf0"` | CSS color for days absent from the dataset |

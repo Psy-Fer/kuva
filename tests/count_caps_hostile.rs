@@ -8,11 +8,11 @@ mod hostile;
 
 use kuva::plot::histogram::MAX_BINS;
 use kuva::plot::histogram2d::MAX_CELLS;
-use kuva::plot::MAX_COUNT_OPTION;
 use kuva::plot::{
     ContourPlot, HexbinPlot, Histogram, Histogram2D, HorizonPlot, JointPlot, PolarPlot,
     Quiver3DPlot, RadarPlot, RosePlot, Scatter3DPlot, Surface3DPlot, TernaryPlot, WafflePlot,
 };
+use kuva::plot::{MAX_COUNT_OPTION, MAX_KDE_SAMPLES};
 use kuva::render::render::{render_multiple, Scene};
 use kuva::render::{layout::Layout, plots::Plot};
 
@@ -262,4 +262,173 @@ fn waffle_grids_over_the_cell_limit_are_not_drawn() {
         // The legend still lists both categories, with zero cells each.
         assert!(svg.contains("a (0 cells)"), "{svg}");
     }
+}
+
+/// Render `make(limit - 1)`, `make(limit)` and `make(usize::MAX)` to SVG. A
+/// KDE sample count changes one path rather than the number of elements, so
+/// this compares the drawings: the count has to change the drawing below the
+/// limit, and `usize::MAX` has to draw exactly what the limit draws, with one
+/// `count.capped` warning that names `what`.
+fn check_kde_capped(what: &'static str, make: fn(usize) -> Plot) {
+    use kuva::backend::svg::SvgBackend;
+    let (below, at, over) = hostile::bounded(64 << 20, move || {
+        let limit = MAX_KDE_SAMPLES;
+        (
+            scene(make(limit - 1)),
+            scene(make(limit)),
+            scene(make(usize::MAX)),
+        )
+    });
+    let svg = |s: &Scene| SvgBackend::new().render_scene(s);
+    assert_ne!(
+        svg(&below),
+        svg(&at),
+        "{what}: the count does not change the drawing"
+    );
+    assert_eq!(svg(&at), svg(&over), "{what}");
+    assert!(capped_warnings(&at).is_empty(), "{what}: {:?}", at.warnings);
+    let w = capped_warnings(&over);
+    assert_eq!(w.len(), 1, "{what}: {:?}", over.warnings);
+    assert!(
+        w[0].starts_with(&format!("{what} is {}", usize::MAX)),
+        "{}",
+        w[0]
+    );
+}
+
+const KDE_DATA: [f64; 6] = [1.0, 2.0, 2.5, 3.0, 4.5, 7.0];
+
+/// Finding 01N16oiU: the KDE sample counts of every plot that draws a
+/// density curve went unbounded to `simple_kde`, which allocated and
+/// evaluated that many points (a capacity overflow panic at `usize::MAX`).
+#[test]
+fn kde_sample_counts_are_capped() {
+    use kuva::plot::{DensityPlot, EcdfPlot, RaincloudPlot, RidgelinePlot, ViolinPlot};
+    check_kde_capped("histogram kde_samples", |n| {
+        Plot::Histogram(
+            Histogram::new()
+                .with_data(KDE_DATA)
+                .with_range((0.0, 8.0))
+                .with_kde(true)
+                .with_kde_samples(n),
+        )
+    });
+    check_kde_capped("density kde_samples", |n| {
+        Plot::Density(DensityPlot::new().with_data(KDE_DATA).with_kde_samples(n))
+    });
+    // With bounds, the density goes through the reflecting KDE.
+    check_kde_capped("density kde_samples", |n| {
+        Plot::Density(
+            DensityPlot::new()
+                .with_data(KDE_DATA)
+                .with_x_range(0.0, 8.0)
+                .with_kde_samples(n),
+        )
+    });
+    check_kde_capped("violin kde_samples", |n| {
+        Plot::Violin(
+            ViolinPlot::new()
+                .with_group("a", KDE_DATA)
+                .with_kde_samples(n),
+        )
+    });
+    check_kde_capped("ridgeline kde_samples", |n| {
+        Plot::Ridgeline(
+            RidgelinePlot::new()
+                .with_group("a", KDE_DATA)
+                .with_kde_samples(n),
+        )
+    });
+    check_kde_capped("raincloud kde_samples", |n| {
+        Plot::Raincloud(
+            RaincloudPlot::new()
+                .with_group("a", KDE_DATA.to_vec())
+                .with_kde_samples(n),
+        )
+    });
+    check_kde_capped("ecdf smooth_samples", |n| {
+        Plot::Ecdf(
+            EcdfPlot::new()
+                .with_data("a", KDE_DATA)
+                .with_smooth()
+                .with_smooth_samples(n),
+        )
+    });
+}
+
+/// Finding 01J259LQ: `RosePlot::with_bearing_data` allocated, labelled and
+/// drew as many bins as it was asked for.
+#[test]
+fn rose_bearing_bins_are_capped() {
+    check_capped("rose bearing bins", MAX_COUNT_OPTION, |n| {
+        Plot::Rose(RosePlot::new().with_bearing_data(vec![10.0, 95.0, 200.0, 359.0], n))
+    });
+}
+
+/// A long sequence logo for the wrap tests: `n` positions of DNA.
+fn long_logo(n: usize) -> kuva::plot::logo::SequenceLogo {
+    use kuva::plot::logo::{Alphabet, SequenceLogo};
+    SequenceLogo::from_matrix(
+        (0..n)
+            .map(|p| {
+                let mut row = vec![1.0; 4];
+                row[p % 4] = 9.0;
+                row
+            })
+            .collect(),
+        Alphabet::Dna,
+    )
+}
+
+/// Finding 01EUB5vc: a long logo wrapped onto as many rows as it needed,
+/// each a full plot, so the canvas had no height limit. Rows past
+/// `MAX_LOGO_ROWS` are now left out with a warning.
+#[test]
+fn a_wrapped_logo_stops_at_the_row_limit() {
+    use kuva::render::logo_render::{AUTO_WRAP_PER_LINE, MAX_LOGO_ROWS};
+    let rows = |s: &Scene| {
+        s.warnings
+            .iter()
+            .filter(|w| w.code == "logo.rows_capped")
+            .map(|w| w.message.clone())
+            .collect::<Vec<_>>()
+    };
+    let (at, over, far) = hostile::bounded(64 << 20, || {
+        let at = scene(Plot::SequenceLogo(long_logo(
+            MAX_LOGO_ROWS * AUTO_WRAP_PER_LINE,
+        )));
+        let over = scene(Plot::SequenceLogo(long_logo(
+            MAX_LOGO_ROWS * AUTO_WRAP_PER_LINE + 1,
+        )));
+        // 2,000 rows asked for.
+        let far = scene(Plot::SequenceLogo(long_logo(100_000)));
+        (at, over, far)
+    });
+    assert!(rows(&at).is_empty(), "{:?}", at.warnings);
+    assert_eq!(over.height, at.height);
+    assert_eq!(far.height, at.height);
+    assert_eq!(over.elements.len(), at.elements.len());
+    let w = rows(&far);
+    assert_eq!(w.len(), 1, "{:?}", far.warnings);
+    assert!(
+        w[0].starts_with("the logo wraps onto 2000 rows, over the limit of 200"),
+        "{}",
+        w[0]
+    );
+    assert_eq!(rows(&over).len(), 1);
+}
+
+/// One long line (an explicit per-line count at least the logo length) is
+/// auto-sized to at most `MAX_LOGO_AUTO_WIDTH` pixels.
+#[test]
+fn an_auto_sized_logo_line_has_a_width_limit() {
+    use kuva::render::logo_render::MAX_LOGO_AUTO_WIDTH;
+    let s = hostile::bounded(64 << 20, || {
+        scene(Plot::SequenceLogo(long_logo(5_000).with_per_line(5_000)))
+    });
+    assert_eq!(s.width, MAX_LOGO_AUTO_WIDTH);
+    let s = hostile::bounded(64 << 20, || {
+        scene(Plot::SequenceLogo(long_logo(10_000).with_per_line(5_000)))
+    });
+    assert_eq!(s.width, MAX_LOGO_AUTO_WIDTH);
 }

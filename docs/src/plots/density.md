@@ -200,7 +200,7 @@ let d = DensityPlot::new().with_data(data.clone()).with_bandwidth(0.1);
 </tr>
 </table>
 
-`.with_kde_samples(n)` controls how many points the curve is evaluated at (default `200`). The default is smooth enough for most screen resolutions.
+`.with_kde_samples(n)` controls how many points the curve is evaluated at (default `200`). The default is smooth enough for most screen resolutions. At most 10,000 (`MAX_KDE_SAMPLES`); a larger count is drawn as 10,000 and adds a `count.capped` warning.
 
 ---
 

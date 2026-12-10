@@ -731,7 +731,18 @@ fn apply_theme(scene: &mut Scene, theme: &Theme) {
 /// `n` limited to [`crate::plot::MAX_COUNT_OPTION`], with a `count.capped`
 /// warning naming `what` when it is over.
 fn capped_count(scene: &mut Scene, what: &str, n: usize) -> usize {
-    let max = crate::plot::MAX_COUNT_OPTION;
+    capped_to(scene, what, n, crate::plot::MAX_COUNT_OPTION)
+}
+
+/// Add the `count.capped` warning for a KDE sample count over
+/// [`crate::plot::MAX_KDE_SAMPLES`]. `simple_kde` applies the limit itself.
+fn warn_kde_samples(scene: &mut Scene, what: &str, n: usize) {
+    capped_to(scene, what, n, crate::plot::MAX_KDE_SAMPLES);
+}
+
+/// `n` limited to `max`, with a `count.capped` warning naming `what` when it
+/// is over.
+fn capped_to(scene: &mut Scene, what: &str, n: usize, max: usize) -> usize {
     if n > max {
         scene.warn(
             "count.capped",
@@ -2352,6 +2363,7 @@ fn add_histogram(hist: &Histogram, scene: &mut Scene, computed: &ComputedLayout,
         let n = hist.data.len() as f64;
         let density_norm = 1.0 / (n * bw * (2.0 * std::f64::consts::PI).sqrt());
         let kde_scale = hist.kde_height_scale(&binned);
+        warn_kde_samples(scene, "histogram kde_samples", hist.kde_samples);
         let kde = render_utils::simple_kde(&hist.data, bw, hist.kde_samples);
         if !kde.is_empty() {
             let kde_color = hist.kde_color.as_deref().unwrap_or("firebrick");
@@ -2762,6 +2774,7 @@ fn build_half_violin_path(
 
 fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout) {
     let theme = &computed.theme;
+    warn_kde_samples(scene, "violin kde_samples", violin.kde_samples);
 
     if violin.split {
         for (i, group) in violin.groups.iter().enumerate() {
@@ -8034,6 +8047,7 @@ fn add_venn(vp: &VennPlot, scene: &mut Scene, computed: &ComputedLayout) {
 
 fn add_raincloud(rp: &RaincloudPlot, scene: &mut Scene, computed: &ComputedLayout) {
     use crate::render::palette::Palette;
+    warn_kde_samples(scene, "raincloud kde_samples", rp.kde_samples);
 
     let n = rp.groups.len();
     if n == 0 {
@@ -11619,6 +11633,9 @@ pub fn render_brickplot(brickplot: &BrickPlot, layout: &Layout) -> Scene {
 
 fn add_density(dp: &DensityPlot, computed: &ComputedLayout, scene: &mut Scene, bw_idx: usize) {
     use render_utils::{silverman_bandwidth, simple_kde, simple_kde_reflect};
+    if dp.precomputed.is_none() {
+        warn_kde_samples(scene, "density kde_samples", dp.kde_samples);
+    }
 
     // Determine the (x, y) curve points
     let curve: Vec<(f64, f64)> = if let Some((xs, ys)) = &dp.precomputed {
@@ -11855,6 +11872,7 @@ fn add_ecdf(ep: &crate::plot::ecdf::EcdfPlot, computed: &ComputedLayout, scene: 
         // fewer, or when the KDE gives fewer than two points, the step ECDF
         // is drawn instead.
         let pdf: Vec<(f64, f64)> = if ep.smooth && n >= 2 && ep.smooth_samples >= 2 {
+            warn_kde_samples(scene, "ecdf smooth_samples", ep.smooth_samples);
             // KDE-integrated smooth CDF
             let bw = silverman_bandwidth(&sorted);
             let norm = 1.0 / (n as f64 * bw * (2.0 * std::f64::consts::PI).sqrt());
@@ -12230,6 +12248,7 @@ fn add_qqplot(qp: &crate::plot::qq::QQPlot, computed: &ComputedLayout, scene: &m
 fn add_ridgeline(rp: &RidgelinePlot, computed: &ComputedLayout, scene: &mut Scene) {
     use crate::render::palette::Palette;
     use render_utils::{silverman_bandwidth, simple_kde};
+    warn_kde_samples(scene, "ridgeline kde_samples", rp.kde_samples);
 
     let fallback = Palette::category10();
     let n = rp.groups.len();
@@ -24775,6 +24794,9 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
     let cx = computed.margin_left + pw / 2.0;
     let cy = computed.margin_top + ph / 2.0;
 
+    if let Some(requested) = rp.bearing_bins_requested {
+        capped_count(scene, "rose bearing bins", requested);
+    }
     let n = rp.n_sectors();
     if n == 0 {
         return;
@@ -25148,6 +25170,9 @@ fn add_calendar(cp: &CalendarPlot, scene: &mut Scene, computed: &ComputedLayout)
     let agg_data = cp.aggregate();
     for msg in cp.skipped_periods() {
         scene.warn("calendar.period_skipped", msg);
+    }
+    if let Some(msg) = cp.day_limit_warning() {
+        scene.warn("calendar.too_many_days", msg);
     }
     let periods = cp.detect_periods();
     if periods.is_empty() {

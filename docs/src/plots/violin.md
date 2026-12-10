@@ -84,7 +84,7 @@ let plot = ViolinPlot::new().with_group("", data.clone()).with_bandwidth(2.0);
 </tr>
 </table>
 
-`.with_kde_samples(n)` sets the number of points at which the density is evaluated (default `200`). Increase it for a smoother rendered curve; the default is adequate for most datasets.
+`.with_kde_samples(n)` sets the number of points at which the density is evaluated (default `200`). Increase it for a smoother rendered curve; the default is adequate for most datasets. At most 10,000 (`MAX_KDE_SAMPLES`); a larger count is drawn as 10,000 and adds a `count.capped` warning.
 
 ---
 

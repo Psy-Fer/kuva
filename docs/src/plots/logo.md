@@ -167,6 +167,11 @@ The canvas size is decided when the logo is rendered: an explicit width
 width, and a height is split across the rows. Wrapping applies when the logo
 is the only plot being rendered; terminal output never wraps.
 
+A wrapped logo draws at most 200 rows (`MAX_LOGO_ROWS`). Positions past
+that are left out and the scene gets a `logo.rows_capped` warning. An
+automatic width, for one line or for a wrapped row, is at most 16,384 px
+(`MAX_LOGO_AUTO_WIDTH`); set `with_width` to go wider.
+
 Nucleotides default to `Classic` (the familiar green/blue/amber/red ACGT).
 `Mono` renders everything black. Add per-letter overrides on top with
 `with_colors`.

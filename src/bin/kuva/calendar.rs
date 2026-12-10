@@ -91,8 +91,9 @@ pub fn run(args: CalendarArgs) -> Result<(), String> {
 
     if let (Some(start), Some(end)) = (args.start, args.end) {
         plot = plot.with_date_range(start, end);
-        plot.check_periods()?;
     }
+    // Bad dates, a reversed range, or more days than a calendar draws.
+    plot.check_periods()?;
 
     if args.no_legend {
         plot = plot.with_legend(false);

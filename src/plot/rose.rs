@@ -93,6 +93,10 @@ pub struct RosePlot {
     pub show_values: bool,
     /// If set, a legend entry is rendered for each series.
     pub legend_label: Option<String>,
+    /// The bin count [`RosePlot::with_bearing_data`] was given when it was
+    /// over [`MAX_COUNT_OPTION`](crate::plot::MAX_COUNT_OPTION), for the
+    /// renderer's `count.capped` warning.
+    pub(crate) bearing_bins_requested: Option<usize>,
 }
 
 impl Default for RosePlot {
@@ -119,6 +123,7 @@ impl RosePlot {
             show_labels: true,
             show_values: false,
             legend_label: None,
+            bearing_bins_requested: None,
         }
     }
 
@@ -189,6 +194,10 @@ impl RosePlot {
     /// Bin raw bearing values (0–360°) into `n_bins` equal sectors.
     /// Sets degree labels if `labels` is currently empty; replaces (or creates)
     /// `series[0]` named "Count".
+    ///
+    /// At most [`MAX_COUNT_OPTION`](crate::plot::MAX_COUNT_OPTION) (1,000)
+    /// bins are made; a larger count makes that many, with a `count.capped`
+    /// render warning.
     pub fn with_bearing_data<I>(mut self, bearings: I, n_bins: usize) -> Self
     where
         I: IntoIterator<Item = f64>,
@@ -196,6 +205,9 @@ impl RosePlot {
         if n_bins == 0 {
             return self;
         }
+        let max = crate::plot::MAX_COUNT_OPTION;
+        self.bearing_bins_requested = (n_bins > max).then_some(n_bins);
+        let n_bins = n_bins.min(max);
         let mut counts = vec![0_u64; n_bins];
         let bin_size = 360.0 / n_bins as f64;
         for b in bearings {

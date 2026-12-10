@@ -42,6 +42,8 @@ let plot = RosePlot::new()
     .with_compass_labels();          // N, NE, E, SE, ...
 ```
 
+The bin count is at most 1,000 (`MAX_COUNT_OPTION`). A larger count is binned as 1,000 sectors and rendering adds a `count.capped` warning.
+
 ## Stacked mode
 
 Multiple series stacked within each sector:

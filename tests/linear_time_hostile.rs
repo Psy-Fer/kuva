@@ -198,7 +198,8 @@ fn network_with_many_components() {
 fn wrapped_logo_with_many_positions_and_sequences() {
     // Every wrapped row cloned the whole logo, all sequences included, and
     // re-walked each sequence from its start to cut out the row's slice:
-    // 400 rows x 2,500 sequences x 20,000 positions here.
+    // 400 rows x 2,500 sequences x 20,000 positions here (200 rows are drawn
+    // since the row limit was added).
     let scene = hostile::bounded(64 << 20, || {
         // The matrix is built directly and the sequences attached through the
         // public field, so the test time goes on wrapping, not on counting
@@ -220,8 +221,13 @@ fn wrapped_logo_with_many_positions_and_sequences() {
         let layout = Layout::auto_from_plots(&plots);
         render_multiple(plots, layout)
     });
-    // 400 rows of 50 positions, stacked.
-    assert!(scene.height > 400.0 * 200.0, "height {}", scene.height);
+    // 400 rows of 50 positions would be needed; MAX_LOGO_ROWS (200) are
+    // stacked and the rest are left out with a warning.
+    assert!(scene.height > 200.0 * 200.0, "height {}", scene.height);
+    assert!(
+        scene.warnings.iter().any(|w| w.code == "logo.rows_capped"),
+        "no logo.rows_capped warning"
+    );
 }
 
 fn swarm_scene(plot: Plot) -> Scene {

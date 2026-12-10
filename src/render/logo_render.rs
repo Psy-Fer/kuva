@@ -397,6 +397,15 @@ pub(crate) const LOGO_MIN_COL_PX: f64 = 48.0;
 pub const AUTO_WRAP_MAX_POSITIONS: usize = 80;
 /// Positions per row when a long logo wraps automatically.
 pub const AUTO_WRAP_PER_LINE: usize = 50;
+/// Most rows a wrapped logo is drawn on (10,000 positions at the automatic
+/// 50 per row). Each row is a full plot about 260 px tall, so a long enough
+/// sequence would otherwise make a canvas of any height. Rows past this are
+/// left out, with a `logo.rows_capped` render warning.
+pub const MAX_LOGO_ROWS: usize = 200;
+/// Widest canvas, in pixels, that automatic logo sizing makes (one line, or
+/// the rows of a wrapped logo, at 48 px per position). Past it the columns
+/// get narrower. An explicit width is used as given.
+pub const MAX_LOGO_AUTO_WIDTH: f64 = 16_384.0;
 /// Plot-area height of one wrapped row when the layout sets no height.
 const WRAP_ROW_PLOT_H: f64 = 200.0;
 /// Gap between the plot area and a wrapped logo's legend.
@@ -437,7 +446,8 @@ pub(crate) fn prepare_logo(plots: &[Plot], layout: &mut Layout) -> Option<Scene>
         if plot_w > 600.0 {
             // Fit the plot area exactly: measure the margins this layout gets.
             let probe = ComputedLayout::from_layout(layout);
-            layout.width = Some(probe.margin_left + plot_w + probe.margin_right);
+            let w = probe.margin_left + plot_w + probe.margin_right;
+            layout.width = Some(w.min(MAX_LOGO_AUTO_WIDTH));
         }
     }
     None
@@ -461,8 +471,10 @@ fn render_wrapped(sl: &SequenceLogo, layout: &Layout, per_line: usize) -> Scene 
     let fonts = layout.fonts();
     let legend_width = layout.legend_width_with(&fonts);
     let n = sl.n_positions();
-    let n_rows = n.div_ceil(per_line);
-    let chunks = sl.chunks(per_line);
+    let all_rows = n.div_ceil(per_line);
+    let n_rows = all_rows.min(MAX_LOGO_ROWS);
+    let mut chunks = sl.chunks(per_line);
+    chunks.truncate(n_rows);
 
     // One legend for the whole logo, beside the first row.
     let legend_entries = if layout.show_legend {
@@ -541,9 +553,9 @@ fn render_wrapped(sl: &SequenceLogo, layout: &Layout, per_line: usize) -> Scene 
         .map(|p| p.margin_top + p.margin_bottom)
         .collect();
 
-    let width = layout
-        .width
-        .unwrap_or(margin_left + per_line as f64 * LOGO_MIN_COL_PX + margin_right);
+    let width = layout.width.unwrap_or(
+        (margin_left + per_line as f64 * LOGO_MIN_COL_PX + margin_right).min(MAX_LOGO_AUTO_WIDTH),
+    );
     let plot_h = match layout.height {
         Some(h) => ((h - vertical.iter().sum::<f64>()) / n_rows as f64).max(60.0),
         None => WRAP_ROW_PLOT_H,
@@ -558,6 +570,16 @@ fn render_wrapped(sl: &SequenceLogo, layout: &Layout, per_line: usize) -> Scene 
     let total_h: f64 = row_heights.iter().sum();
 
     let mut master = Scene::new(width, total_h);
+    if all_rows > n_rows {
+        master.warn(
+            "logo.rows_capped",
+            format!(
+                "the logo wraps onto {all_rows} rows, over the limit of {MAX_LOGO_ROWS}; \
+                 the first {MAX_LOGO_ROWS} rows ({} positions) are drawn",
+                n_rows * per_line
+            ),
+        );
+    }
 
     let mut y = 0.0;
     for (r, chunk) in chunks.into_iter().enumerate() {

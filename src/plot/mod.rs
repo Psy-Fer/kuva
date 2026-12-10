@@ -168,3 +168,10 @@ pub use legend::{Legend, LegendEntry, LegendGroup, LegendPosition, LegendShape};
 /// out. A larger count is drawn as this many, with a `count.capped` render
 /// warning.
 pub const MAX_COUNT_OPTION: usize = 1_000;
+
+/// Most points a kernel density curve is evaluated at: `kde_samples` of
+/// histogram, density, violin, ridgeline and raincloud plots, and the ECDF's
+/// `smooth_samples`. Each point is an allocation, a kernel sum over nearby
+/// data and a step in the drawn path. A larger count is drawn as this many,
+/// with a `count.capped` render warning. The defaults are 200 or fewer.
+pub const MAX_KDE_SAMPLES: usize = 10_000;
