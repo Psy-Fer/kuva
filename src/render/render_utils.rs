@@ -623,7 +623,26 @@ pub fn auto_nice_range_capped(
 /// `1, 2, 5 × 10^n`, rounds out only to the nearest of those ticks, so data just past a power of
 /// ten (say a maximum of `1.05`) gets an axis ending at `2`, not a whole extra decade at `10`
 /// (#136). The data is never snapped: every value stays inside the returned range.
+///
+/// The bounds are capped at `f64::MAX`: a maximum above `1e308` would round up to
+/// `1e309`, which is infinite, so the axis ends at `f64::MAX` instead, off its
+/// last tick.
 pub fn auto_nice_range_log(data_min: f64, data_max: f64) -> (f64, f64) {
+    let (lo, hi) = nice_range_log(data_min, data_max);
+    (cap_at_f64_max(lo), cap_at_f64_max(hi))
+}
+
+/// `v`, or `f64::MAX` when `v` is above it. A NaN stays NaN (`f64::min` would
+/// turn it into `f64::MAX`), so the caller can still see it.
+fn cap_at_f64_max(v: f64) -> f64 {
+    if v > f64::MAX {
+        f64::MAX
+    } else {
+        v
+    }
+}
+
+fn nice_range_log(data_min: f64, data_max: f64) -> (f64, f64) {
     let clamped_max = if data_max <= 0.0 {
         eprintln!(
             "warning: log scale data_max ({}) <= 0, clamping to 1.0",
@@ -681,7 +700,8 @@ pub fn auto_nice_range_log(data_min: f64, data_max: f64) -> (f64, f64) {
 /// past three decades (room for significance brackets, or an explicit override on the other end),
 /// and such an axis is ticked at powers of ten only. A tightened bound would then sit between
 /// ticks, so each bound the caller marks as `auto` is widened out to its power of ten. Bounds
-/// that are explicit, or that the axis is still ticked at, are returned unchanged.
+/// that are explicit, or that the axis is still ticked at, are returned unchanged. A widened max
+/// is capped at `f64::MAX`.
 pub(crate) fn widen_log_bounds_to_ticks(
     (min, max): (f64, f64),
     (auto_min, auto_max): (bool, bool),
@@ -695,11 +715,21 @@ pub(crate) fn widen_log_bounds_to_ticks(
         min
     };
     let max = if auto_max {
-        10f64.powf(max.log10().ceil())
+        cap_at_f64_max(10f64.powf(max.log10().ceil()))
     } else {
         max
     };
     (min, max)
+}
+
+/// The decade of `v`: `floor(log10 v)`, or `ceil` when `up` is set. Clamped to
+/// -400..=400, a little past the exponents of finite doubles (about -324 to 308),
+/// so an infinite, zero or NaN `v` can't give `i32::MAX` or `i32::MIN` and the
+/// callers' `exp + 2` and `log_max - log_min` can't overflow. NaN gives 0.
+fn log_decade(v: f64, up: bool) -> i32 {
+    let l = v.log10();
+    let l = if up { l.ceil() } else { l.floor() };
+    (l as i32).clamp(-400, 400)
 }
 
 /// `mult × 10^exp`, computed by dividing for negative exponents so ticks like `0.2` or `0.05`
@@ -717,7 +747,7 @@ fn log_tick_value(mult: f64, exp: i32) -> f64 {
 /// tolerance: a value a hair past a tick moves on to the next one, so it is never left outside
 /// the axis.
 fn log_tick_at_or_above(v: f64, multipliers: &[f64]) -> f64 {
-    let exp = v.log10().floor() as i32;
+    let exp = log_decade(v, false);
     for e in exp - 1..=exp + 1 {
         for &mult in multipliers {
             let candidate = log_tick_value(mult, e);
@@ -732,7 +762,7 @@ fn log_tick_at_or_above(v: f64, multipliers: &[f64]) -> f64 {
 /// The largest tick in the `multipliers × 10^n` pattern that is `<= v`. See
 /// [`log_tick_at_or_above`].
 fn log_tick_at_or_below(v: f64, multipliers: &[f64]) -> f64 {
-    let exp = v.log10().floor() as i32;
+    let exp = log_decade(v, false);
     for e in (exp - 1..=exp + 1).rev() {
         for &mult in multipliers.iter().rev() {
             let candidate = log_tick_value(mult, e);
@@ -749,8 +779,8 @@ fn log_tick_at_or_below(v: f64, multipliers: &[f64]) -> f64 {
 /// [`generate_ticks_log`] and [`log_tick_after`]/[`log_tick_before`] so both
 /// agree on which pattern a given axis range actually uses.
 pub(crate) fn log_multipliers(min: f64, max: f64) -> &'static [f64] {
-    let log_min = min.max(1e-10).log10().floor() as i32;
-    let log_max = max.log10().ceil() as i32;
+    let log_min = log_decade(min.max(1e-10), false);
+    let log_max = log_decade(max, true);
     let decades = (log_max - log_min).max(0) as usize;
     if decades <= 3 {
         &[1.0, 2.0, 5.0]
@@ -767,8 +797,8 @@ pub(crate) fn log_multipliers(min: f64, max: f64) -> &'static [f64] {
 /// infinite `max` gives at most a few hundred ticks instead of looping, and a
 /// NaN `max` gives none.
 pub fn generate_ticks_log(min: f64, max: f64) -> Vec<f64> {
-    let log_min = min.max(1e-10).log10().floor() as i32;
-    let log_max = (max.log10().ceil() as i32).min(308);
+    let log_min = log_decade(min.max(1e-10), false);
+    let log_max = log_decade(max, true).min(308);
     let multipliers = log_multipliers(min, max);
 
     let mut ticks = Vec::new();
@@ -800,7 +830,7 @@ pub(crate) fn decades_up_to(span: f64) -> impl Iterator<Item = f64> {
 /// which is wrong whenever that pair straddles a `2x`/`5x` sub-tick rather
 /// than a power-of-ten boundary.
 pub(crate) fn log_tick_after(v: f64, multipliers: &[f64]) -> f64 {
-    let exp = v.log10().floor() as i32;
+    let exp = log_decade(v, false);
     for e in exp..=exp + 2 {
         let base = 10f64.powi(e);
         for &mult in multipliers {
@@ -815,7 +845,7 @@ pub(crate) fn log_tick_after(v: f64, multipliers: &[f64]) -> f64 {
 
 /// The previous tick strictly less than `v` — see [`log_tick_after`].
 pub(crate) fn log_tick_before(v: f64, multipliers: &[f64]) -> f64 {
-    let exp = v.log10().ceil() as i32;
+    let exp = log_decade(v, true);
     for e in (exp - 2..=exp).rev() {
         let base = 10f64.powi(e);
         for &mult in multipliers.iter().rev() {
@@ -2958,6 +2988,76 @@ mod tests {
         let m = log_multipliers(1.0, 30_000.0);
         assert_eq!(log_tick_after(1000.0, m), 10_000.0);
         assert_eq!(log_tick_before(1000.0, m), 100.0);
+    }
+
+    /// Values that used to give `i32::MAX` or `i32::MIN` decades (or wrap the
+    /// decade difference) in the log tick helpers.
+    const HOSTILE_LOG_VALUES: [f64; 12] = [
+        0.0,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MIN_POSITIVE,
+        5e-324,
+        1e-300,
+        1.0,
+        1e308,
+        1.5e308,
+        f64::MAX,
+    ];
+
+    #[test]
+    fn log_tick_helpers_do_not_overflow_on_hostile_values() {
+        // Tests run with overflow checks, so an i32 overflow panics here.
+        for &a in &HOSTILE_LOG_VALUES {
+            for &b in &HOSTILE_LOG_VALUES {
+                let _ = log_multipliers(a, b);
+            }
+            for m in [&[1.0][..], &[1.0, 2.0, 5.0][..]] {
+                let _ = log_tick_at_or_above(a, m);
+                let _ = log_tick_at_or_below(a, m);
+                let _ = log_tick_after(a, m);
+                let _ = log_tick_before(a, m);
+            }
+        }
+        // An infinite max with a min below 1 is the case that wrapped: it must
+        // pick the powers-of-ten set like any other wide range.
+        assert_eq!(log_multipliers(1e-300, f64::INFINITY), &[1.0]);
+        assert_eq!(log_multipliers(0.5, f64::INFINITY), &[1.0]);
+    }
+
+    #[test]
+    fn log_ticks_are_bounded_and_finite_for_hostile_ranges() {
+        for &a in &HOSTILE_LOG_VALUES {
+            for &b in &HOSTILE_LOG_VALUES {
+                let ticks = generate_ticks_log(a, b);
+                // From 1e-10 to 1e308 is 319 decades.
+                assert!(ticks.len() <= 3 * 320, "({a}, {b}): {} ticks", ticks.len());
+                assert!(ticks.iter().all(|t| t.is_finite()), "({a}, {b})");
+            }
+        }
+        assert!(generate_ticks_log(1.0, f64::INFINITY).len() <= 309);
+        assert!(generate_ticks_log(1e-300, f64::INFINITY).len() <= 319);
+    }
+
+    #[test]
+    fn nice_log_range_of_data_past_1e308_is_finite() {
+        for max in [1e308, 1.5e308, f64::MAX] {
+            let (lo, hi) = auto_nice_range_log(1.0, max);
+            assert!(lo.is_finite() && hi.is_finite(), "max {max}: ({lo}, {hi})");
+            assert!(hi >= max, "max {max}: the data stays inside");
+        }
+        // Narrow ranges near the top take the 1-2-5 path.
+        let (_, hi) = auto_nice_range_log(2e307, 1.5e308);
+        assert_eq!(hi, f64::MAX);
+        // A NaN max is not turned into f64::MAX by the cap.
+        let (lo, hi) = auto_nice_range_log(1.0, f64::NAN);
+        assert!(lo.is_finite() && hi < 1e3, "({lo}, {hi})");
+        let (_, hi) = widen_log_bounds_to_ticks((1.0, 1.5e308), (true, true));
+        assert_eq!(hi, f64::MAX);
+        assert!(cap_at_f64_max(f64::NAN).is_nan());
+        assert_eq!(cap_at_f64_max(f64::INFINITY), f64::MAX);
     }
 
     // ── auto_nice_range_capped (issue #98) ──────────────────────────────

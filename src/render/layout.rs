@@ -3635,16 +3635,20 @@ fn stack_axis(
     } else {
         (hi - lo).max(f64::EPSILON)
     };
+    // The seed is capped so a very wide range (about 28 decades on a log axis)
+    // can't overflow it to infinity.
     let mut top = if log {
-        hi * span.powi(10)
+        (hi * span.powi(10)).min(f64::MAX)
     } else {
-        hi + span * 100.0
+        (hi + span * 100.0).min(MAX_LINEAR_AXIS_END)
     };
     let need = need.min(room(top));
     let mut bottom = hi;
     for _ in 0..80 {
+        // The geometric mean is taken as sqrt * sqrt because the product
+        // overflows when `top` is near f64::MAX.
         let mid = if log {
-            (bottom * top).sqrt()
+            bottom.sqrt() * top.sqrt()
         } else {
             (bottom + top) / 2.0
         };
@@ -3655,6 +3659,29 @@ fn stack_axis(
         }
     }
     (BracketStack { base, pitch_px }, top, false)
+}
+
+/// The largest magnitude a linear axis end can have: half of `f64::MAX`, so the
+/// span `hi - lo` of any range made of two such ends is still finite.
+pub(crate) const MAX_LINEAR_AXIS_END: f64 = f64::MAX / 2.0;
+
+/// Make a resolved axis range finite. Data, padding, nice rounding or bracket
+/// growth near `f64::MAX`, or an infinite value passed through the library API,
+/// can leave an end at infinity, and the tick, mapping and stacking code
+/// downstream assumes finite ends. A log axis end is clamped to `±f64::MAX`
+/// (only the ratio of the ends matters there), a linear one to
+/// `±MAX_LINEAR_AXIS_END` so the span stays finite. A NaN end becomes the
+/// default end of an empty axis (0 and 1, or 1 and 10 on a log axis). Data
+/// beyond the clamped range is drawn outside the axis like any other value
+/// past an explicit limit.
+pub(crate) fn finite_axis_range((lo, hi): (f64, f64), log: bool) -> (f64, f64) {
+    let (top, lo_nan, hi_nan) = if log {
+        (f64::MAX, 1.0, 10.0)
+    } else {
+        (MAX_LINEAR_AXIS_END, 0.0, 1.0)
+    };
+    let fix = |v: f64, nan: f64| if v.is_nan() { nan } else { v.clamp(-top, top) };
+    (fix(lo, lo_nan), fix(hi, hi_nan))
 }
 
 /// Resolve every bracket's orientation and span, assign stacking levels per
@@ -4527,11 +4554,22 @@ impl ComputedLayout {
             false,
         );
 
-        // Apply explicit axis-range overrides (after auto-ranging).
-        let x_min = layout.x_axis_min.unwrap_or(x_min);
-        let x_max = layout.x_axis_max.unwrap_or(x_max);
-        let y_min = layout.y_axis_min.unwrap_or(y_min);
-        let y_max = layout.y_axis_max.unwrap_or(y_max);
+        // Apply explicit axis-range overrides (after auto-ranging), then make
+        // the ranges finite before breaks and brackets use them.
+        let (x_min, x_max) = finite_axis_range(
+            (
+                layout.x_axis_min.unwrap_or(x_min),
+                layout.x_axis_max.unwrap_or(x_max),
+            ),
+            layout.log_x,
+        );
+        let (y_min, y_max) = finite_axis_range(
+            (
+                layout.y_axis_min.unwrap_or(y_min),
+                layout.y_axis_max.unwrap_or(y_max),
+            ),
+            layout.log_y,
+        );
 
         // Axis breaks apply to linear, numeric axes without equal-aspect and
         // must lie strictly inside the resolved range (before any growth for
@@ -4650,7 +4688,8 @@ impl ComputedLayout {
                 layout.y_axis_max.is_some(),
             );
         }
-        let ((x_min, x_max), (y_min, y_max)) = (wx, wy);
+        let (x_min, x_max) = finite_axis_range(wx, layout.log_x);
+        let (y_min, y_max) = finite_axis_range(wy, layout.log_y);
         let y2_range = layout.y2_range.map(|range| {
             resolve_axis_range(
                 range,
@@ -4681,18 +4720,22 @@ impl ComputedLayout {
         } else {
             y2_range
         };
+        let y2_range = y2_range.map(|r| finite_axis_range(r, layout.log_y2));
 
-        let x2_range = layout.x2_range.map(|range| {
-            resolve_axis_range(
-                range,
-                layout.data_x2_range,
-                x_ticks,
-                layout.log_x2,
-                false,
-                layout.clamp_axis,
-                false,
-            )
-        });
+        let x2_range = layout
+            .x2_range
+            .map(|range| {
+                resolve_axis_range(
+                    range,
+                    layout.data_x2_range,
+                    x_ticks,
+                    layout.log_x2,
+                    false,
+                    layout.clamp_axis,
+                    false,
+                )
+            })
+            .map(|r| finite_axis_range(r, layout.log_x2));
 
         // Quantise legend line-height to a whole number of terminal rows so that
         // every legend entry maps to a distinct row without gaps.
