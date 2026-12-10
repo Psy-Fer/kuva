@@ -25,7 +25,8 @@ pub struct LogoArgs {
     pub from: Option<String>,
 
     /// Alphabet: dna, rna, protein, or a raw letter string for custom alphabets
-    /// (e.g. --alphabet MHUL for methylation states).
+    /// (e.g. --alphabet MHUL for methylation states). Custom letters are
+    /// uppercased and repeats dropped, so `Mm` is the one letter M.
     #[arg(long, default_value = "dna")]
     pub alphabet: String,
 
@@ -484,13 +485,15 @@ fn parse_alphabet(s: &str) -> Result<Alphabet, String> {
         "rna" => Ok(Alphabet::Rna),
         "protein" | "aa" | "amino" => Ok(Alphabet::Protein),
         _ => {
-            let mut letters = Vec::new();
-            for c in s.chars().filter(|c| !c.is_whitespace()) {
-                let upper = c.to_ascii_uppercase();
-                if !letters.contains(&upper) {
-                    letters.push(upper);
-                }
-            }
+            // ASCII letters are uppercased like FASTA input and matrix
+            // headers; repeats are dropped (a set keeps this linear).
+            let mut seen = std::collections::HashSet::new();
+            let letters: Vec<char> = s
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| c.to_ascii_uppercase())
+                .filter(|c| seen.insert(*c))
+                .collect();
             if letters.is_empty() {
                 return Err(format!("Unrecognised alphabet: '{s}'"));
             }
