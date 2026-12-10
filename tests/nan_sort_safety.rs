@@ -6,8 +6,11 @@
 //! and the 3D ones must not emit NaN coordinates.
 use kuva::backend::svg::SvgBackend;
 use kuva::plot::bump::BumpPlot;
+use kuva::plot::clustermap::Clustermap;
 use kuva::plot::pareto::ParetoPlot;
+use kuva::plot::phylo::PhyloTree;
 use kuva::plot::pr::{PrGroup, PrPlot};
+use kuva::plot::qq::QQPlot;
 use kuva::plot::quiver3d::Quiver3DPlot;
 use kuva::plot::roc::{RocGroup, RocPlot};
 use kuva::plot::scatter3d::Scatter3DPlot;
@@ -225,4 +228,85 @@ fn roc_and_pr_optimal_point_skips_nan() {
             .count()
     };
     assert_eq!(pr(true), pr(false), "PR optimal marker drawn at NaN");
+}
+
+/// Finding 01WBLXkk: the normal-mode QQ sort unwrapped `partial_cmp` and
+/// panicked on the first NaN. NaN alone, mixed with finite values and mixed
+/// with infinities must all render.
+#[test]
+fn qq_with_nan_and_infinite_values() {
+    let mut mixed_inf = with_nans();
+    mixed_inf[1] = f64::INFINITY;
+    mixed_inf[2] = f64::NEG_INFINITY;
+    for (what, data) in [
+        ("mixed", with_nans()),
+        ("with infinities", mixed_inf),
+        ("only NaN", vec![f64::NAN; 30]),
+    ] {
+        let plot = QQPlot::new()
+            .with_data("g", data.clone())
+            .with_data("ok", vec![1.0, 2.0, 3.0]);
+        assert!(svg(Plot::QQ(plot)).contains("<svg"), "{what}");
+    }
+}
+
+/// Finding 01JdVHEq: the clustermap dendrograms sorted node depths with
+/// `partial_cmp(..).unwrap()`, so a supplied tree whose depths summed to NaN
+/// panicked. A NaN length (from an edge list), +inf and -inf on one path
+/// (Newick lengths past f64::MAX) and an infinite length must all render.
+#[test]
+fn clustermap_with_nan_and_infinite_branch_lengths() {
+    let n = 25;
+    let leaves: Vec<String> = (0..n).map(|i| format!("L{i}")).collect();
+    // A caterpillar tree: I0 -> (L0, I1), I1 -> (L1, I2), ...
+    let tree = |len: &dyn Fn(usize) -> f64| {
+        let mut edges: Vec<(String, String, f64)> = Vec::new();
+        for i in 0..n - 1 {
+            edges.push((format!("I{i}"), format!("L{i}"), len(i)));
+            let next = if i + 1 == n - 1 {
+                format!("L{}", n - 1)
+            } else {
+                format!("I{}", i + 1)
+            };
+            edges.push((format!("I{i}"), next, len(i)));
+        }
+        PhyloTree::from_edges(&edges)
+    };
+    let mut newick = String::from("L0:1");
+    for i in 1..n {
+        let len = match i {
+            3 => "1e400",
+            9 => "-1e400",
+            _ => "1",
+        };
+        newick = format!("({newick},L{i}:1):{len}");
+    }
+    newick.push(';');
+    let trees = vec![
+        ("NaN edge", tree(&|i| if i == 5 { f64::NAN } else { 1.0 })),
+        (
+            "inf edge",
+            tree(&|i| if i == 5 { f64::INFINITY } else { 1.0 }),
+        ),
+        ("+inf and -inf", PhyloTree::from_newick(&newick)),
+    ];
+    for (what, t) in trees {
+        let data: Vec<Vec<f64>> = (0..n)
+            .map(|r| (0..4).map(|c| (r * c) as f64).collect())
+            .collect();
+        let row = Clustermap::new()
+            .with_data(data.clone())
+            .with_row_labels(leaves.clone())
+            .with_row_tree(t);
+        assert!(svg(Plot::Clustermap(row)).contains("<svg"), "row {what}");
+    }
+    // The column dendrogram has its own copy of the sort.
+    let data: Vec<Vec<f64>> = (0..4)
+        .map(|r| (0..n).map(|c| (r * c) as f64).collect())
+        .collect();
+    let col = Clustermap::new()
+        .with_data(data)
+        .with_col_labels(leaves.clone())
+        .with_col_tree(tree(&|i| if i == 5 { f64::NAN } else { 1.0 }));
+    assert!(svg(Plot::Clustermap(col)).contains("<svg"), "col NaN edge");
 }

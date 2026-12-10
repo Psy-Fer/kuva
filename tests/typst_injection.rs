@@ -103,3 +103,47 @@ fn dash_patterns_must_be_numbers() {
     );
     assert!(doc.contains("dash: (4pt, 2.5pt)"));
 }
+
+/// Finding 01YSrmKk: a `//` in a label commented out the rest of its line in
+/// the `.typ` file, including the closing `]` and `)` of the `content(...)`
+/// call, so the document no longer compiled. Every `/` from a label is now
+/// written as `\/`, in plain text, around math, and in rich-text spans.
+#[test]
+fn comment_openers_in_labels_are_escaped() {
+    use kuva::render::render::{Primitive, Scene, TextAnchor, TextSpan};
+    let mut scene = Scene::new(200.0, 100.0);
+    for content in ["plain // label /* x", "math // $x^2$ /* y //"] {
+        scene.add(Primitive::Text {
+            x: 10.0,
+            y: 20.0,
+            content: content.into(),
+            size: 12,
+            anchor: TextAnchor::Start,
+            rotate: None,
+            bold: false,
+            color: None,
+        });
+    }
+    scene.add(Primitive::RichText {
+        x: 10.0,
+        y: 40.0,
+        spans: vec![TextSpan::plain("rich // span /* z")],
+        size: 12,
+        anchor: TextAnchor::Start,
+        color: None,
+    });
+    let doc = TypstBackend::default().render_scene(&scene);
+    let lines: Vec<&str> = doc
+        .lines()
+        .filter(|l| l.contains("label") || l.contains("math") || l.contains("span"))
+        .filter(|l| l.trim_start().starts_with("content("))
+        .collect();
+    assert_eq!(lines.len(), 3, "{doc}");
+    for line in lines {
+        assert!(
+            !line.replace("\\/", "").contains('/'),
+            "unescaped slash in {line:?}"
+        );
+        assert!(line.ends_with(')'), "{line:?}");
+    }
+}

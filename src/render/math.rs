@@ -777,6 +777,41 @@ mod typst_tier {
     const MAX_FRAGMENT_WIDTH_EM: f64 = 400.0;
     const MAX_FRAGMENT_HEIGHT_EM: f64 = 40.0;
 
+    /// Stack size for the thread a label is compiled on. Typst recurses once per
+    /// nesting level, and [`typst_math_allowed`] admits at most
+    /// [`MAX_TYPST_MATH_GROUPS`] levels, which fits in 2 MB; this leaves room to
+    /// spare.
+    const COMPILE_STACK_BYTES: usize = 16 << 20;
+
+    /// Compile a Typst source on a thread with a [`COMPILE_STACK_BYTES`] stack,
+    /// so the nesting a label may have is safe whatever the caller's stack size
+    /// (1 MB on the Windows main thread, less in some embedders). Where threads
+    /// can't be spawned (wasm32 without threads) it compiles on the caller's
+    /// thread instead.
+    fn compile_on_own_stack(source: String) -> typst::diag::SourceResult<PagedDocument> {
+        let run = |source: String| {
+            let world = KuvaWorld::new(source);
+            let Warned { output, .. } = typst::compile::<PagedDocument>(&world);
+            output
+        };
+        std::thread::scope(|scope| {
+            let spawned = std::thread::Builder::new()
+                .name("kuva-typst-math".into())
+                .stack_size(COMPILE_STACK_BYTES)
+                .spawn_scoped(scope, {
+                    let source = source.clone();
+                    move || run(source)
+                });
+            match spawned {
+                // A panic inside Typst is passed on as it would be inline.
+                Ok(handle) => handle
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                Err(_) => run(source),
+            }
+        })
+    }
+
     fn compile(label: &str, size_pt: f64, color: Option<&Color>) -> Option<PagedDocument> {
         if !typst_math_allowed(label) {
             if warn_once(label) {
@@ -788,9 +823,8 @@ mod typst_tier {
             }
             return None;
         }
-        let world = KuvaWorld::new(build_source(label, size_pt, color));
-        let Warned { output, .. } = typst::compile::<PagedDocument>(&world);
-        match output {
+        let source = build_source(label, size_pt, color);
+        match compile_on_own_stack(source) {
             Ok(doc) => {
                 let size = doc.pages.first()?.frame.size();
                 let em = size_pt.max(1.0);
@@ -1040,6 +1074,48 @@ mod typst_tier {
             assert!(render_label_svg("$x$", 4000.0, None).is_some());
         }
 
+        /// Finding 01YSrmKk: a `//` at the end of a text segment commented out
+        /// the next `$` up to a newline inside the math region, so Typst read
+        /// the following text segment (`std.panic(1)` here) as math, outside
+        /// the checks `typst_math_allowed` makes. The source failed to compile
+        /// (the call ran, or the shifted `$` left an equation open) and the
+        /// label fell back to plain text. With `/` escaped the slashes are
+        /// literal text and the label typesets.
+        #[test]
+        fn comment_openers_in_text_stay_text() {
+            let label = "a //$x\u{2028}y$ std.panic(1) $z$ /* b //";
+            assert!(typst_math_allowed(label));
+            let src = build_source(label, 12.0, None);
+            let markup = src.lines().skip(2).collect::<Vec<_>>().join("\n");
+            assert!(
+                !markup.replace("\\/", "").contains('/'),
+                "unescaped slash in {markup:?}"
+            );
+            assert!(compile(label, 12.0, None).is_some());
+        }
+
+        /// Finding 01BnZ5dx: the compile runs on a stack of its own, so a
+        /// label at the nesting limit typesets from a caller with a small
+        /// stack. 64 nested `x/` chains need more than this thread's 256 KB
+        /// when Typst compiles inline (in a debug build). Turning the compiled
+        /// fragment into SVG or pixels fits in it.
+        #[test]
+        fn labels_at_the_nesting_limit_compile_on_a_small_stack() {
+            let label = format!("${}x$", "x/".repeat(MAX_TYPST_MATH_GROUPS));
+            assert!(typst_math_allowed(&label));
+            let ok = std::thread::Builder::new()
+                .stack_size(256 << 10)
+                .spawn(move || {
+                    // A size no other test uses, so neither cache has the label.
+                    render_label_svg(&label, 12.25, None).is_some()
+                        && render_label_pixmap(&label, 12.25, None, 1.0).is_some()
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            assert!(ok);
+        }
+
         #[test]
         fn hostile_colours_still_render_with_the_default_fill() {
             for bad in HOSTILE {
@@ -1182,11 +1258,15 @@ fn typst_math_range(src: &MathSrc, range: Range<usize>, depth: usize, out: &mut 
 #[cfg(any(feature = "typst-math", feature = "typst"))]
 pub(crate) const MAX_TYPST_LABEL_BYTES: usize = 1024;
 
-/// Most nesting structures one `$...$` region may contain once translated:
-/// opening brackets, `/`, `^`, `_` and the root signs `√∛∜`. Typst recurses
-/// once per level of each, and a chain of a few hundred (`x/x/x/...`) overflows
-/// a 2 MB thread stack. Counting them all, rather than tracking depth, needs no
-/// knowledge of how Typst pairs mismatched delimiters such as `[0, 1)`.
+/// Most nesting structures one `$...$` region may contain once translated.
+/// Typst recurses once per level of an opening bracket, `/`, `^`, `_`, a root
+/// sign, a postfix `!` and a `.` in a field chain (`a.b.c`), and a chain of a
+/// few hundred (`x/x/x/...`) overflows a 2 MB thread stack. Typst treats every
+/// character of Unicode math class Opening as a bracket (`⟨`, `⌈` and many
+/// more), so every non-ASCII character counts as one, as do `(`, `[`, `{`,
+/// `/`, `^`, `_`, `!` and `.`. Counting them all, rather than tracking depth,
+/// needs no knowledge of how Typst pairs mismatched delimiters such as
+/// `[0, 1)`, and a character the check doesn't know still costs a level.
 #[cfg(any(feature = "typst-math", feature = "typst"))]
 const MAX_TYPST_MATH_GROUPS: usize = 64;
 
@@ -1204,7 +1284,8 @@ const MAX_TYPST_MATH_GROUPS: usize = 64;
 /// - `std`, even inside a longer word,
 /// - a `:` after any `(` (a named argument needs a call's parentheses; the
 ///   check doesn't try to pair brackets, so it can't be fooled by them),
-/// - more than [`MAX_TYPST_MATH_GROUPS`] brackets, fractions, scripts and roots,
+/// - more than [`MAX_TYPST_MATH_GROUPS`] nesting structures (brackets,
+///   fractions, scripts, roots, `!`, `.` and non-ASCII characters),
 ///
 /// or the label is longer than [`MAX_TYPST_LABEL_BYTES`]. Strings (`"..."`)
 /// are inert text in math and are skipped. A refused label is shown through
@@ -1236,14 +1317,9 @@ fn typst_math_body_allowed(src: &str) -> bool {
             },
             b'#' | b'$' | b'\\' => return false,
             b'/' if matches!(b.get(i + 1), Some(b'/' | b'*')) => return false,
-            // `√` `∛` `∜` are U+221A..U+221C: E2 88 9A..9C in UTF-8.
-            c @ (b'(' | b'[' | b'{' | b'/' | b'^' | b'_' | 0xE2) => {
-                if c == 0xE2
-                    && !(b.get(i + 1) == Some(&0x88) && matches!(b.get(i + 2), Some(0x9A..=0x9C)))
-                {
-                    i += 1;
-                    continue;
-                }
+            // Any byte from 0xC0 up starts a non-ASCII character (the
+            // continuation bytes are 0x80..=0xBF), so each character counts once.
+            c @ (b'(' | b'[' | b'{' | b'/' | b'^' | b'_' | b'!' | b'.' | 0xC0..) => {
                 seen_paren |= c == b'(';
                 groups += 1;
                 if groups > MAX_TYPST_MATH_GROUPS {
@@ -1282,14 +1358,18 @@ pub(crate) fn is_hex_color(s: &str) -> bool {
 /// Escape Typst markup specials in literal label text so it renders verbatim.
 /// Shared by the `math` tier (whole-label source) and the `typst` markup
 /// backend. Covers the markup-significant characters: `#`, `$`, `*`, `_`,
-/// `` ` ``, `<`, `>`, `@`, `\`, `"`, and the content-block delimiters `[` `]`
-/// (a label like `signal [dB]` would otherwise lose its brackets).
+/// `` ` ``, `<`, `>`, `@`, `\`, `"`, the content-block delimiters `[` `]`
+/// (a label like `signal [dB]` would otherwise lose its brackets), and `/`.
+/// An unescaped `//` or `/*` starts a Typst comment, which would hide the rest
+/// of the line from Typst: a `$` there, so Typst and [`split_segments`] would
+/// disagree about which parts are math, or the closing brackets of the
+/// `content(...)` call the `typst` backend writes around the label.
 #[cfg(any(feature = "typst-math", feature = "typst"))]
 pub(crate) fn escape_typst_markup(s: &str, out: &mut String) {
     for c in s.chars() {
         if matches!(
             c,
-            '#' | '$' | '*' | '_' | '`' | '<' | '>' | '@' | '\\' | '"' | '[' | ']'
+            '#' | '$' | '*' | '_' | '`' | '<' | '>' | '@' | '\\' | '"' | '[' | ']' | '/'
         ) {
             out.push('\\');
         }
@@ -1585,6 +1665,52 @@ mod tests {
     fn typst_math_structure_cap_boundary() {
         assert!(typst_math_allowed(&format!("${}x$", "x/".repeat(64))));
         assert!(!typst_math_allowed(&format!("${}x$", "x/".repeat(65))));
+    }
+
+    /// Finding 01BnZ5dx: Typst nests on every opening bracket of any script,
+    /// on postfix `!` and on field chains, so each of these is limited like
+    /// `(`. Before, non-ASCII openers, `!` and `.` were not counted at all.
+    #[cfg(any(feature = "typst-math", feature = "typst"))]
+    #[test]
+    fn typst_math_cap_counts_unicode_openers_factorials_and_field_chains() {
+        let at = |n: usize| -> Vec<String> {
+            vec![
+                // Unclosed and closed non-ASCII openers.
+                format!("${}x$", "⟨".repeat(n)),
+                format!("${}x{}$", "⌈".repeat(n), ")".repeat(n)),
+                // Postfix factorials.
+                format!("$x{}$", "!".repeat(n)),
+                // A field chain: `a.a.a...` with n dots.
+                format!("$a{}$", ".a".repeat(n)),
+            ]
+        };
+        for label in at(MAX_TYPST_MATH_GROUPS) {
+            assert!(typst_math_allowed(&label), "should allow {label:?}");
+        }
+        for label in at(MAX_TYPST_MATH_GROUPS + 1) {
+            assert!(!typst_math_allowed(&label), "should refuse {label:?}");
+        }
+        // Every non-ASCII character counts, closers included, so matched
+        // non-ASCII pairs cost two each.
+        let half = MAX_TYPST_MATH_GROUPS / 2;
+        assert!(typst_math_allowed(&format!(
+            "${}x{}$",
+            "⟦".repeat(half),
+            "⟧".repeat(half)
+        )));
+        assert!(!typst_math_allowed(&format!(
+            "${}x{}$",
+            "⟦".repeat(half + 1),
+            "⟧".repeat(half)
+        )));
+    }
+
+    #[cfg(any(feature = "typst-math", feature = "typst"))]
+    #[test]
+    fn escape_typst_markup_escapes_comment_openers() {
+        let mut out = String::new();
+        escape_typst_markup("a//b /*c*/ d/e", &mut out);
+        assert_eq!(out, "a\\/\\/b \\/\\*c\\*\\/ d\\/e");
     }
 
     #[cfg(any(feature = "typst-math", feature = "typst"))]

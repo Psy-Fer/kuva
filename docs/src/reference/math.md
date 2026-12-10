@@ -157,6 +157,16 @@ than 1024 bytes. Quoted text such as `"SNR"` is fine. The same rule applies to
 the `.typ` documents `TypstBackend` writes (below), since whoever compiles one
 would run that code.
 
+Typst recurses once per level of nesting, so one `$...$` region may also hold
+at most 64 brackets, fractions (`/`), scripts (`^`, `_`), roots, factorials
+(`!`) and dots (`.`, which chain fields as in `a.b.c`). Every non-ASCII
+character counts as one too, because Typst treats many of them (`⟨`, `⌈` and
+others) as brackets. A region over the limit is shown through the lookup tier.
+Typst compiles each label on a thread of its own with a 16 MB stack, so this
+doesn't depend on the stack size of the thread that renders the plot. Where
+threads can't be started (wasm32 without threads), it compiles on the calling
+thread.
+
 ### Math in TextPlot bodies
 
 `$...$` inside a markdown `TextPlot` body is spliced into the wrapped
