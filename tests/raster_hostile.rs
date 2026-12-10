@@ -183,3 +183,155 @@ fn closepath_followed_by_a_number_renders() {
     }
     render_both(prims);
 }
+
+/// PNG bytes for `prims` on a 200x150 scene.
+fn png_of(prims: Vec<Primitive>) -> Vec<u8> {
+    let mut scene = Scene::new(200.0, 150.0);
+    for p in prims {
+        scene.add(p);
+    }
+    PngBackend::new().render_scene(&scene).unwrap()
+}
+
+/// Finding 01SexyGa (again): the clip parameters were rounded to f32, which
+/// is too coarse for a line about 4e38 long whose ends are not symmetric about
+/// the canvas. The clipped ends then lay far outside the canvas and the step
+/// loop ran about 2^32 times. At scale 2 these ends are -3.2e38 and 7e37.
+#[test]
+fn thin_lines_with_asymmetric_ends_near_f32_max_render() {
+    let (a, b) = (-1.6e38, 3.5e37);
+    let mut prims = Vec::new();
+    for dash in [None, Some("4 2")] {
+        prims.extend([
+            line(a, 75.0, b, 75.0, 0.5, dash),
+            line(b, 75.0, a, 75.0, 0.5, dash),
+            line(100.0, a, 100.0, b, 0.5, dash),
+            line(a, a, b, b, 0.5, dash),
+            line(a, b, b, a, 0.5, dash),
+            line(a, 70.0, b, 80.0, 0.5, dash),
+        ]);
+    }
+    render_both(prims);
+}
+
+/// The canvas part of such a line is drawn exactly like a short line across
+/// the canvas: its clipped ends lie in the margin box, off the canvas.
+#[test]
+fn thin_lines_with_asymmetric_ends_draw_like_lines_across_the_canvas() {
+    let (a, b) = (-1.6e38, 3.5e37);
+    bounded(1 << 20, move || {
+        let pairs = [
+            (
+                line(a, 75.0, b, 75.0, 0.5, None),
+                line(-10.0, 75.0, 210.0, 75.0, 0.5, None),
+            ),
+            (
+                line(b, 40.0, a, 40.0, 0.5, None),
+                line(210.0, 40.0, -10.0, 40.0, 0.5, None),
+            ),
+            (
+                line(100.0, a, 100.0, b, 0.5, None),
+                line(100.0, -10.0, 100.0, 160.0, 0.5, None),
+            ),
+        ];
+        for (far, near) in pairs {
+            assert_eq!(png_of(vec![far]), png_of(vec![near]));
+        }
+    });
+}
+
+fn circles(r: f64, stroke: bool) -> Primitive {
+    Primitive::CircleBatch {
+        cx: vec![50.0, 100.0, 150.0],
+        cy: vec![75.0, 75.0, 75.0],
+        r,
+        fill: "steelblue".into(),
+        fill_opacity: None,
+        stroke: stroke.then(|| "black".into()),
+        stroke_width: Some(4.0),
+    }
+}
+
+fn circle(r: f64) -> Primitive {
+    Primitive::Circle {
+        cx: 100.0,
+        cy: 75.0,
+        r,
+        fill: "steelblue".into(),
+        fill_opacity: None,
+        stroke: Some("black".into()),
+        stroke_width: Some(40.0),
+    }
+}
+
+/// Finding 01X6YFvV: a negative `CircleBatch` radius reached the coverage
+/// mask, whose size overflowed i32 from about -23,170 px down (a panic in
+/// debug, a capacity overflow in release). A negative radius now draws
+/// nothing, as in SVG, for fill and stroke, and for single circles too.
+#[test]
+fn negative_circle_radii_draw_nothing() {
+    bounded(1 << 20, || {
+        let empty = png_of(vec![]);
+        for r in [-0.25, -1.0, -1e4, -3e4, -1e9, f64::MIN] {
+            for stroke in [false, true] {
+                assert_eq!(png_of(vec![circles(r, stroke)]), empty, "r = {r}");
+            }
+            assert_eq!(png_of(vec![circle(r)]), empty, "r = {r}");
+        }
+        // A positive radius still draws.
+        assert_ne!(png_of(vec![circles(5.0, true)]), empty);
+        assert_ne!(png_of(vec![circle(5.0)]), empty);
+    });
+}
+
+/// The same through a plot: a negative scatter marker size (`kuva scatter
+/// --size -1e9`) renders to PNG with no markers.
+#[test]
+fn a_scatter_plot_with_a_negative_marker_size_renders() {
+    use kuva::plot::ScatterPlot;
+    use kuva::render::{layout::Layout, plots::Plot, render::render_multiple};
+    bounded(1 << 20, || {
+        let png = |size: f64| {
+            let plots = vec![Plot::Scatter(
+                ScatterPlot::new()
+                    .with_data(vec![(1.0, 2.0), (2.0, 3.0), (3.0, 1.0)])
+                    .with_size(size),
+            )];
+            let layout = Layout::auto_from_plots(&plots);
+            PngBackend::new()
+                .render_scene(&render_multiple(plots, layout))
+                .unwrap()
+        };
+        let none = png(-1e9);
+        assert_eq!(none, png(-1.0));
+        assert_ne!(none, png(5.0));
+    });
+}
+
+/// A dashed line that the margin clip cuts keeps the dash phase it has from
+/// its start: here it matches the same line started 1,800 units (3,600 px at
+/// scale 2, a whole number of 7 + 5 repeats either way) closer, which isn't
+/// cut. The cut is 3,306 px from the start, not a whole number of repeats.
+#[test]
+fn a_cut_dashed_line_keeps_its_dash_phase() {
+    bounded(1 << 20, || {
+        let far = line(-2003.0, 75.0, 210.0, 75.0, 0.5, Some("7 5"));
+        let near = line(-203.0, 75.0, 210.0, 75.0, 0.5, Some("7 5"));
+        assert_eq!(png_of(vec![far]), png_of(vec![near]));
+    });
+}
+
+/// Dashes are drawn on lines about 1e38 long, not skipped.
+#[test]
+fn dashed_lines_with_asymmetric_ends_near_f32_max_are_drawn() {
+    let (a, b) = (-1.6e38, 3.5e37);
+    bounded(1 << 20, move || {
+        let empty = png_of(vec![]);
+        for (x0, y0, x1, y1) in [(a, 75.0, b, 75.0), (a, a, b, b), (100.0, a, 100.0, b)] {
+            let dashed = png_of(vec![line(x0, y0, x1, y1, 0.5, Some("4 2"))]);
+            let solid = png_of(vec![line(x0, y0, x1, y1, 0.5, None)]);
+            assert_ne!(dashed, empty);
+            assert_ne!(dashed, solid);
+        }
+    });
+}

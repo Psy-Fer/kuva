@@ -336,16 +336,13 @@ impl Canvas {
         let (bx0, by0, bx1, by1) =
             match crate::backend::clip_segment(p0, p1, (-m, -m), (bw + m, bh + m)) {
                 None => return,
-                Some((0.0, 1.0)) => (bx0, by0, bx1, by1),
-                Some((t0, t1)) => {
-                    let at = |t: f64| {
-                        let x = p0.0 + (p1.0 - p0.0) * t;
-                        let y = p0.1 + (p1.1 - p0.1) * t;
-                        (x.round() as isize, y.round() as isize)
-                    };
-                    let ((x0, y0), (x1, y1)) = (at(t0), at(t1));
-                    (x0, y0, x1, y1)
-                }
+                Some(ends) if ends == (p0, p1) => (bx0, by0, bx1, by1),
+                Some(((x0, y0), (x1, y1))) => (
+                    x0.round() as isize,
+                    y0.round() as isize,
+                    x1.round() as isize,
+                    y1.round() as isize,
+                ),
             };
         let dx = (bx1 - bx0).abs();
         let dy = (by1 - by0).abs();

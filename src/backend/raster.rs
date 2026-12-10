@@ -84,6 +84,15 @@ struct Canvas {
     pixels: Vec<u8>, // RGBA row-major
 }
 
+/// What [`Canvas::clip_to_margin`] left of a segment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Clipped {
+    /// The whole segment is inside the margin box.
+    Inside,
+    /// The ends of the part inside it.
+    Cut((f32, f32), (f32, f32)),
+}
+
 impl Canvas {
     fn new(w: u32, h: u32) -> Self {
         Self {
@@ -102,12 +111,21 @@ impl Canvas {
         ((-m, -m), (w + m, h + m))
     }
 
-    /// The parameter range of `p0 -> p1` inside [`Canvas::margin_box`]; see
-    /// [`crate::backend::clip_segment`].
-    fn clip_to_margin(&self, p0: (f32, f32), p1: (f32, f32)) -> Option<(f32, f32)> {
+    /// The part of `p0 -> p1` inside [`Canvas::margin_box`], as its two ends,
+    /// or `None` when it misses the box (or isn't finite); see
+    /// [`crate::backend::clip_segment`]. A segment already inside comes back
+    /// as `Inside`, to be drawn from its own f32 ends unchanged.
+    fn clip_to_margin(&self, p0: (f32, f32), p1: (f32, f32)) -> Option<Clipped> {
         let (lo, hi) = self.margin_box();
-        let f = |p: (f32, f32)| (p.0 as f64, p.1 as f64);
-        crate::backend::clip_segment(f(p0), f(p1), lo, hi).map(|(a, b)| (a as f32, b as f32))
+        let f = |p: (f32, f32)| (f64::from(p.0), f64::from(p.1));
+        let (a, b) = crate::backend::clip_segment(f(p0), f(p1), lo, hi)?;
+        Some(if (a, b) == (f(p0), f(p1)) {
+            Clipped::Inside
+        } else {
+            // Inside the margin box, so well within f32.
+            let g = |p: (f64, f64)| (p.0 as f32, p.1 as f32);
+            Clipped::Cut(g(a), g(b))
+        })
     }
 
     fn fill_background(&mut self, c: Rgba) {
@@ -266,24 +284,10 @@ impl Canvas {
     ) {
         // The interior loop steps once per pixel column between the ends, so
         // cut a line that reaches far off the canvas (or isn't finite) first.
-        let (t0, t1) = match self.clip_to_margin((x0, y0), (x1, y1)) {
-            Some(t) => t,
+        match self.clip_to_margin((x0, y0), (x1, y1)) {
             None => return,
-        };
-        if (t0, t1) != (0.0, 1.0) {
-            // In f64: the difference of two finite f32 values can overflow f32
-            // (`3e38 - -3e38`), which made the clipped ends infinite or NaN.
-            // In f64 it can't, and the clipped ends lie in the margin box.
-            let at = |a: f32, b: f32, t: f32| {
-                let (a, b) = (f64::from(a), f64::from(b));
-                (a + (b - a) * f64::from(t)) as f32
-            };
-            (x0, y0, x1, y1) = (
-                at(x0, x1, t0),
-                at(y0, y1, t0),
-                at(x0, x1, t1),
-                at(y0, y1, t1),
-            );
+            Some(Clipped::Inside) => {}
+            Some(Clipped::Cut(a, b)) => ((x0, y0), (x1, y1)) = (a, b),
         }
         if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
             return;
@@ -333,8 +337,9 @@ impl Canvas {
             self.blend_c(ix1, iy1 + 1, c, frac2 * xgap2, clip);
         }
 
-        // Interior
-        for ix in (ix0 + 1)..ix1 {
+        // Interior. The ends lie in the margin box, so this is at most a few
+        // canvas widths; the saturating add only guards the bound itself.
+        for ix in ix0.saturating_add(1)..ix1 {
             let iy = intery.floor() as i32;
             let f = intery.fract();
             if steep {
@@ -425,29 +430,46 @@ impl Canvas {
             self.draw_line(x0, y0, x1, y1, c, width, None, clip);
             return;
         }
-        let dx = x1 - x0;
-        let dy = y1 - y0;
-        let total = (dx * dx + dy * dy).sqrt();
-        if total < 0.01 {
-            return;
-        }
-        let ux = dx / total;
-        let uy = dy / total;
-
         // Only the part of the line near the canvas is walked. The dashes start
         // at the last whole repeat of the pattern before that part, so they
         // keep the phase they would have had from the start of the line. An
         // odd-length list repeats twice per cycle (dash and gap swap).
-        let Some((t0, t1)) = self.clip_to_margin((x0, y0), (x1, y1)) else {
-            return;
-        };
-        let (start, stop) = if (t0, t1) == (0.0, 1.0) {
-            (0.0, total)
-        } else {
-            (t0 * total, t1 * total)
-        };
         let cycle_len = if dashes.len() % 2 == 1 { 2 } else { 1 } * dashes.len();
         let period: f32 = dashes.iter().sum::<f32>() * (cycle_len / dashes.len()) as f32;
+        let (origin, start, stop, ux, uy) = match self.clip_to_margin((x0, y0), (x1, y1)) {
+            None => return,
+            Some(Clipped::Inside) => {
+                let (dx, dy) = (x1 - x0, y1 - y0);
+                let total = (dx * dx + dy * dy).sqrt();
+                if total < 0.01 {
+                    return;
+                }
+                ((x0, y0), 0.0, total, dx / total, dy / total)
+            }
+            Some(Clipped::Cut(a, b)) => {
+                // Walk the cut part from its first end. Its distance from
+                // the line's start (in f64: `x1 - x0` can overflow f32) sets
+                // the phase.
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let len = (dx * dx + dy * dy).sqrt();
+                if len < 0.01 {
+                    return;
+                }
+                let skipped =
+                    (f64::from(a.0) - f64::from(x0)).hypot(f64::from(a.1) - f64::from(y0));
+                let phase = if period > 0.0 {
+                    skipped.rem_euclid(f64::from(period)) as f32
+                } else {
+                    0.0
+                };
+                // Positions are measured from `phase` before the cut end, where
+                // a repeat of the pattern starts; the walk begins at the end.
+                let (ux, uy) = (dx / len, dy / len);
+                let origin = (a.0 - ux * phase, a.1 - uy * phase);
+                (origin, phase, phase + len, ux, uy)
+            }
+        };
+        let (x0, y0) = origin;
         // A pattern repeating within half a pixel can't be seen, and stepping
         // through it could take millions of passes.
         if period < 0.5 {
@@ -687,6 +709,9 @@ impl Canvas {
     // stamped per point in CircleBatch — avoids sqrt per point per pixel.
 
     fn make_circle_mask(r: f32) -> (i32, Vec<u8>) {
+        // Callers pass 0..=MAX_CIRCLE_MASK_RADIUS; the clamp keeps `size * size`
+        // small for any other value (a negative radius overflowed it).
+        let r = r.clamp(0.0, MAX_CIRCLE_MASK_RADIUS);
         let half = (r + 1.5).ceil() as i32;
         let size = half * 2 + 1;
         let center = half as f32 + 0.5;
@@ -2308,13 +2333,15 @@ impl RasterBackend {
                     stroke_width,
                 } => {
                     let (fcx, fcy, fr) = (sx!(*cx), sy!(*cy), *r as f32 * s);
-                    if let Some(rgba) = kcolor_to_rgba(fill) {
+                    // A negative (or NaN) radius draws nothing, as in SVG.
+                    let drawn = fr >= 0.0;
+                    if let (Some(rgba), true) = (kcolor_to_rgba(fill), drawn) {
                         let rgba = fill_opacity
                             .map(|op| rgba.with_alpha((op.clamp(0.0, 1.0) * 255.0) as u8))
                             .unwrap_or(rgba);
                         canvas.fill_circle_aa(fcx, fcy, fr, rgba, clip);
                     }
-                    if let Some(sc) = stroke {
+                    if let (Some(sc), true) = (stroke, drawn) {
                         if let Some(sc_rgba) = kcolor_to_rgba(sc) {
                             canvas.stroke_circle_aa(
                                 fcx,
@@ -2342,8 +2369,9 @@ impl RasterBackend {
                             .map(|op| rgba.with_alpha((op.clamp(0.0, 1.0) * 255.0) as u8))
                             .unwrap_or(rgba);
                         let fr = *r as f32 * s;
-                        if !fr.is_finite() {
-                            // No circle to draw (SVG viewers draw none either).
+                        if !fr.is_finite() || fr < 0.0 {
+                            // No circle to draw: SVG viewers draw none for a
+                            // non-finite or negative radius either.
                         } else if fr <= MAX_CIRCLE_MASK_RADIUS {
                             let key = (fr * 16.0).round() as u32;
                             let entry = mask_cache
@@ -2373,7 +2401,7 @@ impl RasterBackend {
                             }
                         }
 
-                        if let Some(sc) = stroke {
+                        if let (Some(sc), true) = (stroke, fr >= 0.0) {
                             if let Some(sc_rgba) = kcolor_to_rgba(sc) {
                                 let sw = stroke_width.unwrap_or(1.0) as f32 * s;
                                 for i in 0..cx.len() {
