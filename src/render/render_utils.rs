@@ -1443,6 +1443,11 @@ pub fn repel_labels(items: &mut [RepelItem], bounds: (f64, f64, f64, f64), itera
 /// steps).
 const SWARM_CANDIDATES: usize = 2001;
 
+/// Largest point radius, in pixels, that [`beeswarm_positions`] lays out. Past
+/// it each point covers far more than any canvas, and the offsets would be too
+/// big to square, so every point is drawn on the centre line.
+pub const MAX_SWARM_RADIUS: f64 = 1e100;
+
 /// Most candidate offsets [`beeswarm_positions`] tries in one call, across all
 /// points. Ordinary data, even 10,000 densely packed points, stays well under
 /// it. Past it, the remaining points get offset 0.
@@ -1452,7 +1457,8 @@ pub const MAX_SWARM_CANDIDATE_CHECKS: usize = 20_000_000;
 /// point such that no two points overlap (Euclidean distance ≥ 2*point_r).
 /// Placement tries x=0, then ±step, ±2×step, … (step = point_r), up to ±1000
 /// steps; a point with no free offset in that range gets 0 and overlaps.
-/// A non-finite position also gets 0.
+/// A non-finite position also gets 0, and so does every point when the radius
+/// is non-finite or over [`MAX_SWARM_RADIUS`].
 ///
 /// Points are placed in order of position, and each candidate is checked only
 /// against the latest point placed in the five offset columns around it, so the
@@ -1471,8 +1477,10 @@ pub(crate) fn beeswarm_layout(y_screen: &[f64], point_r: f64, budget: usize) -> 
         return (vec![], false);
     }
     // The column argument below needs offsets that stay finite when squared.
-    if !point_r.is_finite() || point_r.abs() > 1e100 {
-        return (beeswarm_reference(y_screen, point_r), false);
+    // A radius past that is far bigger than any canvas, so every point covers
+    // all of it and there is nothing to spread: all offsets are 0, in O(n).
+    if !point_r.is_finite() || point_r.abs() > MAX_SWARM_RADIUS {
+        return (vec![0.0; n], false);
     }
 
     let mut result = vec![0.0f64; n];
@@ -1583,8 +1591,9 @@ pub(crate) fn beeswarm_layout(y_screen: &[f64], point_r: f64, budget: usize) -> 
     (result, exhausted)
 }
 
-/// The original all-pairs layout, kept for a point radius too large for the
-/// column argument in [`beeswarm_layout`] and as the reference in tests.
+/// The original all-pairs layout, kept as the reference in tests. It has no
+/// work limit.
+#[cfg(test)]
 pub(crate) fn beeswarm_reference(y_screen: &[f64], point_r: f64) -> Vec<f64> {
     let n = y_screen.len();
     if n == 0 {
@@ -2138,7 +2147,7 @@ pub(crate) fn spread_labels(
 #[cfg(test)]
 mod tests {
 
-    use super::{beeswarm_layout, beeswarm_reference};
+    use super::{beeswarm_layout, beeswarm_reference, MAX_SWARM_RADIUS};
     use super::{legend_column_count, legend_columns, legend_greedy, smallest_cap};
 
     /// `legend_columns` as it was, stepping the cap up one line at a time.
@@ -2257,7 +2266,12 @@ mod tests {
                 })
                 .collect();
             let (got, exhausted) = beeswarm_layout(&ys, r, usize::MAX);
-            let want = beeswarm_reference(&ys, r);
+            // Radii the layout doesn't spread give every point offset 0.
+            let want = if r.is_finite() && r.abs() <= MAX_SWARM_RADIUS {
+                beeswarm_reference(&ys, r)
+            } else {
+                vec![0.0; ys.len()]
+            };
             assert!(!exhausted);
             let gb: Vec<u64> = got.iter().map(|v| v.to_bits()).collect();
             let wb: Vec<u64> = want.iter().map(|v| v.to_bits()).collect();
@@ -2274,6 +2288,21 @@ mod tests {
         let (got, _) = beeswarm_layout(&ys, 3.0, usize::MAX);
         assert_eq!(got, beeswarm_reference(&ys, 3.0));
         assert!(got.iter().filter(|&&x| x == 0.0).count() > 99);
+    }
+
+    /// Finding 01RjBVQx: a radius over the limit fell back to the all-pairs
+    /// layout, which has no budget, so 100,000 points took minutes. They now
+    /// all get offset 0 at once. The time limit is far above the O(n) cost.
+    #[test]
+    fn beeswarm_with_a_huge_radius_is_linear() {
+        let ys: Vec<f64> = (0..100_000).map(|i| (i % 500) as f64 * 0.1).collect();
+        for r in [1e101, 1e200, f64::INFINITY, f64::NAN, -1e300] {
+            let t = std::time::Instant::now();
+            let (got, exhausted) = beeswarm_layout(&ys, r, super::MAX_SWARM_CANDIDATE_CHECKS);
+            assert!(t.elapsed().as_secs_f64() < 2.0, "r {r}: {:?}", t.elapsed());
+            assert!(!exhausted);
+            assert!(got.iter().all(|&x| x == 0.0), "r {r}");
+        }
     }
 
     #[test]

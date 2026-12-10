@@ -272,7 +272,8 @@ impl Canvas {
         // line_char_bits layer).  Fix: only write to char_grid when the cell
         // already contains a legend background character (█); otherwise always
         // accumulate bits in line_char_bits so ticks combine with the axis line.
-        let is_swatch = (hi - lo) <= 8;
+        // Saturating: ends far off the grid come in near isize::MIN and MAX.
+        let is_swatch = hi.saturating_sub(lo) <= 8;
         // Only cells from one left of the grid to one right of it can change;
         // the end bits still come from the real ends.
         for cx in lo.max(-1)..=hi.min(self.cols as isize) {

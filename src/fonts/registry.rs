@@ -193,18 +193,31 @@ impl Face {
     fn bytes(&self) -> Option<&Arc<[u8]>> {
         let bytes = self.file.bytes()?;
         let ok = *self.outlines_ok.get_or_init(|| {
-            let ok = ttf_parser::Face::parse(bytes, self.index)
-                .map(|face| glyph_components_ok(&face))
-                .unwrap_or(true);
-            if !ok {
+            let Ok(face) = ttf_parser::Face::parse(bytes, self.index) else {
+                return true;
+            };
+            if !glyph_components_ok(&face) {
                 eprintln!(
                     "kuva: warning: font family {:?} has a glyph built from more than \
                      {MAX_GLYPH_COMPONENTS} component outlines (or one that uses itself); \
                      its text is drawn in DejaVu Sans",
                     self.info.family
                 );
+                return false;
             }
-            ok
+            let lookups = face
+                .raw_face()
+                .table(ttf_parser::Tag::from_bytes(b"cmap"))
+                .map_or(0, cmap_lookups);
+            if lookups > MAX_CMAP_LOOKUPS {
+                eprintln!(
+                    "kuva: warning: font family {:?} has a cmap that claims more than \
+                     {MAX_CMAP_LOOKUPS} codepoint lookups; its text is drawn in DejaVu Sans",
+                    self.info.family
+                );
+                return false;
+            }
+            true
         });
         ok.then_some(bytes)
     }
@@ -828,6 +841,15 @@ pub const MAX_NAME_RECORD_BYTES: usize = 4 << 20;
 /// or one that uses itself, draws as the bundled DejaVu Sans.
 pub const MAX_GLYPH_COMPONENTS: u64 = 1024;
 
+/// Most codepoint lookups a registered face's `cmap` may ask for when the PNG
+/// backend loads it. fontdue visits every codepoint each subtable claims,
+/// through every encoding record, and looks each one up; a lookup in a format
+/// 13 subtable scans all its groups, so those count once per group. A pan-
+/// Unicode font with a few subtables needs a few hundred thousand. A face over
+/// this (a single range can claim all 2^32 codes) draws as the bundled DejaVu
+/// Sans.
+pub const MAX_CMAP_LOOKUPS: u64 = 1 << 22;
+
 /// Most faces a font collection (TTC/OTC) may hold. Large collections have
 /// tens to a few hundred.
 pub const MAX_COLLECTION_FACES: u32 = 1024;
@@ -968,6 +990,68 @@ fn family_name(face: &ttf_parser::Face) -> Option<String> {
 /// expansion is counted once from its parts' counts, so this costs time linear
 /// in the size of the `glyf` table however the glyphs nest. Faces without a
 /// `glyf` table (CFF outlines) pass: their charstrings are not checked.
+/// The codepoint lookups fontdue makes when it loads a face with this raw
+/// `cmap` table: for each encoding record, the codes ttf-parser's `codepoints`
+/// visits in its subtable, times the groups scanned per lookup for format 13.
+/// Saturates. Each distinct subtable is counted once however many records
+/// point at it, so this is linear in the table size. A subtable that can't be
+/// read counts as 0, as fontdue skips it too.
+fn cmap_lookups(cmap: &[u8]) -> u64 {
+    let u16_at = |o: usize| cmap.get(o..o + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    let u32_at = |o: usize| {
+        cmap.get(o..o + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    // Codes claimed by the subtable at `off`, times the cost of a lookup.
+    let subtable = |off: usize| -> u64 {
+        match u16_at(off) {
+            Some(0) => 256,
+            // At most 256 single-byte codes and 256 runs of up to 256.
+            Some(2) => 0x1_0100,
+            Some(4) => {
+                let segs = usize::from(u16_at(off + 6).unwrap_or(0) / 2);
+                let (ends, starts) = (off + 14, off + 16 + 2 * segs);
+                (0..segs)
+                    .map_while(|i| Some((u16_at(starts + 2 * i)?, u16_at(ends + 2 * i)?)))
+                    .take_while(|&(start, end)| !(start == 0xFFFF && end == 0xFFFF))
+                    .map(|(start, end)| u64::from(end.saturating_sub(start)) + 1)
+                    .fold(0, u64::saturating_add)
+            }
+            Some(6) => u64::from(u16_at(off + 8).unwrap_or(0)),
+            Some(10) => u64::from(u32_at(off + 16).unwrap_or(0)),
+            Some(f @ (12 | 13)) => {
+                let groups = u64::from(u32_at(off + 12).unwrap_or(0));
+                let codes = (0..groups as usize)
+                    .map_while(|i| {
+                        let g = off + 16 + 12 * i;
+                        Some((u32_at(g)?, u32_at(g + 4)?))
+                    })
+                    .filter(|&(start, end)| end >= start)
+                    .map(|(start, end)| u64::from(end - start) + 1)
+                    .fold(0, u64::saturating_add);
+                if f == 13 {
+                    codes.saturating_mul(groups)
+                } else {
+                    codes
+                }
+            }
+            _ => 0,
+        }
+    };
+    let records = usize::from(u16_at(2).unwrap_or(0));
+    let mut seen: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
+    let mut total = 0u64;
+    for r in 0..records {
+        let Some(off) = u32_at(4 + 8 * r + 4) else {
+            break;
+        };
+        let off = off as usize;
+        let n = *seen.entry(off).or_insert_with(|| subtable(off));
+        total = total.saturating_add(n);
+    }
+    total
+}
+
 fn glyph_components_ok(face: &ttf_parser::Face) -> bool {
     use ttf_parser::{head::IndexToLocationFormat, Tag};
     let raw = face.raw_face();
@@ -1110,6 +1194,42 @@ fn collect_font_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn raw_cmap(bytes: &[u8]) -> &[u8] {
+        ttf_parser::Face::parse(bytes, 0)
+            .unwrap()
+            .raw_face()
+            .table(ttf_parser::Tag::from_bytes(b"cmap"))
+            .unwrap()
+    }
+
+    /// The bundled faces are far under the limit, so ordinary fonts load.
+    #[cfg(feature = "png")]
+    #[test]
+    fn real_fonts_are_far_under_the_cmap_limit() {
+        for bytes in [
+            crate::fonts::dejavu_sans(),
+            crate::fonts::dejavu_sans_bold(),
+            crate::fonts::dejavu_sans_mono(),
+        ] {
+            let n = cmap_lookups(raw_cmap(bytes));
+            assert!((1_000..MAX_CMAP_LOOKUPS / 10).contains(&n), "{n}");
+        }
+    }
+
+    #[test]
+    fn crafted_cmaps_count_every_claimed_code() {
+        use crate::render::text_metrics::test_font::{cmap, font, format12, format13};
+        let lookups = |c: Vec<u8>| cmap_lookups(raw_cmap(&font("Kuva Cmap Count", c)));
+        // One group: its codes. Format 13 also pays for scanning its groups.
+        assert_eq!(lookups(cmap(1, format12(&[(0x20, 0x7E, 1)]))), 95);
+        let two = [(0x20, 0x7E, 1), (0x100, 0x100, 1)];
+        assert_eq!(lookups(cmap(1, format13(&two))), 96 * 2);
+        // Each encoding record pays again, and the sum saturates.
+        assert_eq!(lookups(cmap(3, format12(&[(0x20, 0x7E, 1)]))), 3 * 95);
+        assert_eq!(lookups(cmap(1, format12(&[(0, u32::MAX, 1)]))), 1u64 << 32);
+        assert!(lookups(cmap(1, format12(&[(0, u32::MAX, 1)]))) > MAX_CMAP_LOOKUPS);
+    }
 
     /// Reading the header tables of a collection stops at
     /// `MAX_HEADER_FILE_BYTES` for the whole file, even when every face shares

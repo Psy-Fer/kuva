@@ -189,7 +189,35 @@ pub enum StrigarIssue {
         /// Bricks the row asks for.
         bricks: usize,
     },
+    /// A k-mer in the row's motif map is longer than [`MAX_STRIGAR_KMER_LEN`]
+    /// characters.
+    KmerTooLong {
+        /// Row index.
+        row: usize,
+        /// Length of the longest k-mer in the row, in characters.
+        length: usize,
+    },
+    /// The row's STRIGAR has more than [`MAX_STRIGAR_ROW_RUNS`] runs (counted
+    /// before zero-count runs are dropped).
+    TooManyRuns {
+        /// Row index.
+        row: usize,
+        /// Runs in the row.
+        runs: usize,
+    },
 }
+
+/// Longest k-mer, in characters, a STRIGAR motif map may hold. Far longer
+/// than any tandem repeat unit; a row with a longer one is rejected with
+/// [`StrigarIssue::KmerTooLong`]. Each k-mer is copied into the legend and
+/// the notation labels, so this bounds what one motif can cost.
+pub const MAX_STRIGAR_KMER_LEN: usize = 10_000;
+
+/// Most runs one STRIGAR row may have. Each run with a non-zero count draws
+/// at least one brick, so the brick limit already bounds those; this also
+/// bounds zero-count runs, which draw nothing. A row with more is rejected
+/// with [`StrigarIssue::TooManyRuns`].
+pub const MAX_STRIGAR_ROW_RUNS: usize = 100_000;
 
 /// Most bricks one STRIGAR row may expand to. Well above the longest
 /// repeat tracts seen in long-read data; a row over it is rejected with
@@ -209,7 +237,9 @@ impl StrigarIssue {
             StrigarIssue::LegacyFormat { row, .. }
             | StrigarIssue::Unparseable { row, .. }
             | StrigarIssue::TooManyBricks { row, .. }
-            | StrigarIssue::PlotTooLarge { row, .. } => *row,
+            | StrigarIssue::PlotTooLarge { row, .. }
+            | StrigarIssue::KmerTooLong { row, .. }
+            | StrigarIssue::TooManyRuns { row, .. } => *row,
         }
     }
 }
@@ -385,19 +415,66 @@ impl IntoRowOffset for Option<f64> {
     }
 }
 
+/// The lexicographically smallest rotation of `s`, rotating by whole
+/// characters. Found with Booth's algorithm, which is linear in the length;
+/// comparing every rotation was quadratic, and slow for long k-mers.
+/// Comparing chars gives the same order as comparing the UTF-8 strings.
 fn canonical_rotation(s: &str) -> String {
-    let n = s.len();
+    let c: Vec<char> = s.chars().collect();
+    let n = c.len();
     if n == 0 {
         return String::new();
     }
-    let doubled = format!("{}{}", s, s);
-    // Rotate at character boundaries so a non-ASCII k-mer can't split a
-    // character (for ASCII these are every byte offset).
-    s.char_indices()
-        .map(|(i, _)| &doubled[i..i + n])
-        .min()
-        .expect("range 0..n is non-empty when n > 0")
-        .to_string()
+    let at = |i: usize| c[i % n];
+    // `f` is the failure function of the doubled string, -1 for none.
+    let mut f = vec![-1isize; 2 * n];
+    let mut k = 0usize;
+    for j in 1..2 * n {
+        let sj = at(j);
+        let mut i = f[j - k - 1];
+        while i != -1 && sj != at(k + i as usize + 1) {
+            if sj < at(k + i as usize + 1) {
+                k = j - i as usize - 1;
+            }
+            i = f[i as usize];
+        }
+        // Here `i` is -1 or the two characters match.
+        if sj != at((k as isize + i + 1) as usize) {
+            if sj < at(k) {
+                k = j;
+            }
+            f[j - k] = -1;
+        } else {
+            f[j - k] = i + 1;
+        }
+    }
+    (0..n).map(|i| at(k + i)).collect()
+}
+
+/// The canonical rotation of `kmer`, computed once per distinct k-mer.
+fn cached_canonical<'a>(cache: &'a mut HashMap<String, String>, kmer: &str) -> &'a str {
+    if !cache.contains_key(kmer) {
+        cache.insert(kmer.to_string(), canonical_rotation(kmer));
+    }
+    &cache[kmer]
+}
+
+/// Copies of each letter in one row's runs, for letters in the row's motif
+/// map. Zero-count runs draw nothing and are skipped. Summing per letter first
+/// means each motif's k-mer is looked at once per row, however many runs use
+/// it.
+fn letter_copies<'a>(
+    runs: &'a [(usize, String)],
+    local_map: &HashMap<String, String>,
+) -> HashMap<&'a str, usize> {
+    let mut copies: HashMap<&str, usize> = HashMap::new();
+    for (count, letter) in runs {
+        if *count > 0 && local_map.contains_key(letter) {
+            let c = copies.entry(letter.as_str()).or_insert(0);
+            *c = c.saturating_add(*count);
+        }
+    }
+    copies
 }
 
 /// Check one row's STRIGAR pair against the current format contract.
@@ -1276,9 +1353,11 @@ impl BrickPlot {
     /// Rows that can't be used are kept as empty slots and reported by
     /// [`strigar_issues`](Self::strigar_issues): the superseded `|`/`@`
     /// format, characters the tokeniser can't read, a row over
-    /// [`MAX_STRIGAR_ROW_BRICKS`], and rows that would take the plot past
-    /// [`MAX_STRIGAR_PLOT_BRICKS`]. Rendering adds a `brick.strigar_rejected`
-    /// warning to the scene when any row was rejected.
+    /// [`MAX_STRIGAR_ROW_BRICKS`], rows that would take the plot past
+    /// [`MAX_STRIGAR_PLOT_BRICKS`], a k-mer over [`MAX_STRIGAR_KMER_LEN`]
+    /// characters, and a row with more than [`MAX_STRIGAR_ROW_RUNS`] runs.
+    /// Rendering adds a `brick.strigar_rejected` warning to the scene when any
+    /// row was rejected.
     pub fn with_strigars<T, U, I>(mut self, strigars: I) -> Self
     where
         I: IntoIterator<Item = (T, U)>,
@@ -1314,11 +1393,27 @@ impl BrickPlot {
                 continue;
             }
             let local_map = parse_motif_map(motif_str);
-            let bricks = parse_strigar_runs(strigar_str)
+            let longest = local_map
+                .values()
+                .map(|k| k.chars().count())
+                .max()
+                .unwrap_or(0);
+            let runs = parse_strigar_runs(strigar_str);
+            let bricks = runs
                 .iter()
                 .filter(|(_, letter)| local_map.contains_key(letter))
                 .fold(0usize, |acc, (count, _)| acc.saturating_add(*count));
-            let issue = if bricks > MAX_STRIGAR_ROW_BRICKS {
+            let issue = if longest > MAX_STRIGAR_KMER_LEN {
+                Some(StrigarIssue::KmerTooLong {
+                    row,
+                    length: longest,
+                })
+            } else if runs.len() > MAX_STRIGAR_ROW_RUNS {
+                Some(StrigarIssue::TooManyRuns {
+                    row,
+                    runs: runs.len(),
+                })
+            } else if bricks > MAX_STRIGAR_ROW_BRICKS {
                 Some(StrigarIssue::TooManyBricks { row, bricks })
             } else if plot_bricks + bricks > MAX_STRIGAR_PLOT_BRICKS {
                 Some(StrigarIssue::PlotTooLarge { row, bricks })
@@ -1339,26 +1434,27 @@ impl BrickPlot {
         // canonicals by total copies across all rows so the most-used motif ranks first.
         let mut canonical_freq: HashMap<String, usize> = HashMap::new();
         let mut rotation_freq: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        let mut canon_cache: HashMap<String, String> = HashMap::new();
 
         for (row, (motif_str, strigar_str)) in strigars_ref.iter().enumerate() {
             if rejected.contains(&row) {
                 continue;
             }
             let local_map = parse_motif_map(motif_str);
-            for (count, letter) in parse_strigar_runs(strigar_str) {
-                if let Some(kmer) = local_map.get(&letter) {
-                    let canon = canonical_rotation(kmer);
-                    // Saturating: rows are capped above, but the counters
-                    // must not wrap or panic whatever reaches them.
-                    let f = canonical_freq.entry(canon.clone()).or_insert(0);
-                    *f = f.saturating_add(count);
-                    let f = rotation_freq
-                        .entry(canon)
-                        .or_default()
-                        .entry(kmer.clone())
-                        .or_insert(0);
-                    *f = f.saturating_add(count);
-                }
+            let runs = parse_strigar_runs(strigar_str);
+            for (letter, count) in letter_copies(&runs, &local_map) {
+                let kmer = &local_map[letter];
+                let canon = cached_canonical(&mut canon_cache, kmer).to_string();
+                // Saturating: rows are capped above, but the counters
+                // must not wrap or panic whatever reaches them.
+                let f = canonical_freq.entry(canon.clone()).or_insert(0);
+                *f = f.saturating_add(count);
+                let f = rotation_freq
+                    .entry(canon)
+                    .or_default()
+                    .entry(kmer.clone())
+                    .or_insert(0);
+                *f = f.saturating_add(count);
             }
         }
 
@@ -1381,16 +1477,16 @@ impl BrickPlot {
                 // Tally copies per rotation within the consensus row.
                 let mut cons_rotation_freq: HashMap<String, HashMap<String, usize>> =
                     HashMap::new();
-                for (count, letter) in parse_strigar_runs(strigar_str) {
-                    if let Some(kmer) = local_map.get(&letter) {
-                        let canon = canonical_rotation(kmer);
-                        let f = cons_rotation_freq
-                            .entry(canon)
-                            .or_default()
-                            .entry(kmer.clone())
-                            .or_insert(0);
-                        *f = f.saturating_add(count);
-                    }
+                let runs = parse_strigar_runs(strigar_str);
+                for (letter, count) in letter_copies(&runs, &local_map) {
+                    let kmer = &local_map[letter];
+                    let canon = cached_canonical(&mut canon_cache, kmer).to_string();
+                    let f = cons_rotation_freq
+                        .entry(canon)
+                        .or_default()
+                        .entry(kmer.clone())
+                        .or_insert(0);
+                    *f = f.saturating_add(count);
                 }
                 for (canon, rotations) in &cons_rotation_freq {
                     let display = rotations
@@ -1465,8 +1561,8 @@ impl BrickPlot {
             let local_map = parse_motif_map(motif_str);
             let mut local_to_global: HashMap<String, char> = HashMap::new();
             for (letter, kmer) in &local_map {
-                let canon = canonical_rotation(kmer);
-                if let Some(&global) = canonical_to_global.get(&canon) {
+                let canon = cached_canonical(&mut canon_cache, kmer);
+                if let Some(&global) = canonical_to_global.get(canon) {
                     local_to_global.insert(letter.clone(), global);
                 }
             }
@@ -2060,5 +2156,76 @@ mod cigar_tests {
             p.cigar_color(CigarOp::Match),
             CigarOp::Match.default_color()
         );
+    }
+
+    /// The old quadratic version: the smallest of all rotations.
+    fn canonical_rotation_by_all_rotations(s: &str) -> String {
+        let doubled = format!("{s}{s}");
+        s.char_indices()
+            .map(|(i, _)| &doubled[i..i + s.len()])
+            .min()
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// Comparing every rotation of a homopolymer is quadratic: 10^12 steps
+    /// for this one. Booth's algorithm is linear.
+    #[test]
+    fn canonical_rotation_is_linear_for_homopolymers() {
+        let s = "A".repeat(1_000_000);
+        let t = std::time::Instant::now();
+        assert_eq!(canonical_rotation(&s), s);
+        let periodic = "CAG".repeat(300_000);
+        assert_eq!(canonical_rotation(&periodic), "AGC".repeat(300_000));
+        assert!(t.elapsed().as_secs_f64() < 5.0, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn canonical_rotation_matches_comparing_every_rotation() {
+        let mut fixed = vec![
+            String::new(),
+            "A".into(),
+            "AAAA".into(),
+            "CAG".into(),
+            "GCA".into(),
+            "ACCCTA".into(),
+            "TAACCC".into(),
+            "ABAB".into(),
+            "BABA".into(),
+            "ABABA".into(),
+            "AABAAB".into(),
+            "BAABAA".into(),
+            "ÄBÄA".into(),
+            "éa€é".into(),
+        ];
+        // Random strings over small alphabets, so periodic and near-periodic
+        // cases come up often.
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..3_000 {
+            let len = (next() % 12) as usize;
+            let alphabet: &[char] = match next() % 3 {
+                0 => &['A', 'B'],
+                1 => &['A', 'C', 'G', 'T'],
+                _ => &['a', 'é', '€'],
+            };
+            fixed.push(
+                (0..len)
+                    .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                    .collect(),
+            );
+        }
+        for s in &fixed {
+            assert_eq!(
+                canonical_rotation(s),
+                canonical_rotation_by_all_rotations(s),
+                "{s:?}"
+            );
+        }
     }
 }

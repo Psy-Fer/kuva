@@ -1613,7 +1613,12 @@ impl Plot {
             Plot::Forest(f) => f.rows.len() * 4 + 5,
             Plot::Scatter3D(s) => s.data.len() + 70,
             Plot::Surface3D(s) => {
-                let n = s.nrows().saturating_sub(1) * s.ncols().saturating_sub(1);
+                // One face per cell whose corners exist in both adjacent rows.
+                let n: usize = s
+                    .z_data
+                    .windows(2)
+                    .map(|w| w[0].len().min(w[1].len()).saturating_sub(1))
+                    .sum();
                 n + 70
             }
             Plot::Clustermap(c) => {

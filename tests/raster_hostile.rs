@@ -104,6 +104,52 @@ fn curves_with_far_off_or_non_finite_control_points_render() {
     }
 }
 
+/// Finding 01SexyGa: the thin-line clip was applied in f32, where the
+/// difference of two finite ends near +-f32::MAX overflows, so the clipped ends
+/// became infinite and the step loop ran about 2^32 times. These magnitudes are
+/// finite as f32, unlike `FAR`'s f64::MAX, which the clip refuses.
+#[test]
+fn thin_lines_between_ends_near_f32_max_render() {
+    // `PngBackend` draws at scale 2: these become +-3.2e38, still finite as
+    // f32 (3e38 would become infinite and be refused by the clip).
+    let m = 1.6e38;
+    let mut prims = Vec::new();
+    for (width, dash) in [(0.5, None), (0.5, Some("4 2")), (3.0, None)] {
+        prims.extend([
+            line(-m, 75.0, m, 75.0, width, dash),
+            line(100.0, -m, 100.0, m, width, dash),
+            line(-m, -m, m, m, width, dash),
+            line(-m, m, m, -m, width, dash),
+            line(-m, 70.0, m, 80.0, width, dash),
+        ]);
+    }
+    let d = format!("M {} 75 L {m} 76 L 100 {m} L -{m} -{m}", -m);
+    prims.push(path(d, false, None));
+    render_both(prims);
+}
+
+/// The clipped part of such a line is drawn, not skipped: a thin line between
+/// such ends changes the PNG.
+#[test]
+fn thin_lines_between_ends_near_f32_max_are_drawn() {
+    // `PngBackend` draws at scale 2: these become +-3.2e38, still finite as
+    // f32 (3e38 would become infinite and be refused by the clip).
+    let m = 1.6e38;
+    let png = |prims: Vec<Primitive>| {
+        let mut scene = Scene::new(200.0, 150.0);
+        for p in prims {
+            scene.add(p);
+        }
+        PngBackend::new().render_scene(&scene).unwrap()
+    };
+    for l in [
+        line(-m, 75.0, m, 75.0, 0.5, None),
+        line(-m, -m, m, m, 0.5, None),
+    ] {
+        assert_ne!(png(vec![l]), png(vec![]));
+    }
+}
+
 #[test]
 fn many_thin_lines_to_far_off_coordinates_render() {
     // Thin lines used to take one step per pixel column out to the far end,

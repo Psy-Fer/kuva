@@ -3279,7 +3279,6 @@ fn add_heatmap(heatmap: &Heatmap, scene: &mut Scene, computed: &ComputedLayout) 
     } else {
         heatmap.color_map.clone()
     };
-    let total = rows * cols;
 
     let x_edges = Heatmap::cell_edges(
         heatmap.x_edges.as_deref(),
@@ -3394,6 +3393,9 @@ fn add_heatmap(heatmap: &Heatmap, scene: &mut Scene, computed: &ComputedLayout) 
             }
         }
     } else {
+        // Sized by the cells that exist: `rows * cols` uses the first row's
+        // length, which for a ragged matrix can be far more than the data.
+        let total = cell_data.len();
         let mut xs = Vec::with_capacity(total);
         let mut ys = Vec::with_capacity(total);
         let mut ws = Vec::with_capacity(total);
@@ -4254,23 +4256,25 @@ fn brickplot_notation_rows(
 
         // Cheap reject before packing: however well they pack, the labels
         // cannot fit if laid end-to-end they exceed what every tier together
-        // can hold (e.g. SCA31 expansions with hundreds of copies).
-        let total_label_px: f64 = runs
-            .iter()
-            .filter(|r| r.letter != '@')
-            .filter_map(|r| {
-                motifs_map
-                    .get(&r.letter)
-                    .map(|k| format!("({}){}", k, r.count))
-            })
-            .map(|l| {
-                computed
-                    .fonts
-                    .measure_text_width(&l, font_px, FontStyle::Regular)
-            })
-            .sum();
+        // can hold (e.g. SCA31 expansions with hundreds of copies). The sum
+        // stops as soon as it passes that room, so a row with many runs or long
+        // k-mers costs only the labels that could have fit.
+        let room_px = plot_px * tier_budget as f64;
+        let mut total_label_px = 0.0;
+        for r in runs.iter().filter(|r| r.letter != '@') {
+            if let Some(k) = motifs_map.get(&r.letter) {
+                let label = format!("({}){}", k, r.count);
+                total_label_px +=
+                    computed
+                        .fonts
+                        .measure_text_width(&label, font_px, FontStyle::Regular);
+                if total_label_px > room_px {
+                    break;
+                }
+            }
+        }
 
-        if total_label_px > plot_px * tier_budget as f64 {
+        if total_label_px > room_px {
             out.push(NotationPlacement {
                 anchor_y,
                 upward,
@@ -5438,12 +5442,21 @@ fn add_surface3d(
         avg_z: f64,
     }
 
-    let mut faces: Vec<Face> = Vec::with_capacity((nrows - 1) * (ncols - 1));
+    // A face needs its corners in rows i and i + 1, so in a ragged `z_data`
+    // the faces of a row pair stop at the shorter row. Looping to the first
+    // row's length instead made the work rows x first-row length, however
+    // little data the other rows held.
+    let faces_in = |i: usize| {
+        s.z_data[i]
+            .len()
+            .min(s.z_data[i + 1].len())
+            .min(ncols)
+            .saturating_sub(1)
+    };
+    let mut faces: Vec<Face> = Vec::with_capacity((0..nrows - 1).map(faces_in).sum());
 
     for i in 0..nrows - 1 {
-        for j in 0..ncols - 1 {
-            // A row shorter than the first (ragged `z_data`) has missing
-            // corners: give them NaN so the face is skipped below.
+        for j in 0..faces_in(i) {
             let z = |r: usize, c: usize| s.z_data[r].get(c).copied().unwrap_or(f64::NAN);
             let corners_data = [
                 (s.x_at(j), s.y_at(i), z(i, j)),

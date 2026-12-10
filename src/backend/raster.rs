@@ -271,8 +271,22 @@ impl Canvas {
             None => return,
         };
         if (t0, t1) != (0.0, 1.0) {
-            let (dx, dy) = (x1 - x0, y1 - y0);
-            (x0, y0, x1, y1) = (x0 + dx * t0, y0 + dy * t0, x0 + dx * t1, y0 + dy * t1);
+            // In f64: the difference of two finite f32 values can overflow f32
+            // (`3e38 - -3e38`), which made the clipped ends infinite or NaN.
+            // In f64 it can't, and the clipped ends lie in the margin box.
+            let at = |a: f32, b: f32, t: f32| {
+                let (a, b) = (f64::from(a), f64::from(b));
+                (a + (b - a) * f64::from(t)) as f32
+            };
+            (x0, y0, x1, y1) = (
+                at(x0, x1, t0),
+                at(y0, y1, t0),
+                at(x0, x1, t1),
+                at(y0, y1, t1),
+            );
+        }
+        if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+            return;
         }
         let steep = (y1 - y0).abs() > (x1 - x0).abs();
         if steep {
@@ -1026,10 +1040,11 @@ impl Canvas {
     ) {
         let mut px = pen_x;
         for ch in text.chars() {
-            let key = glyph_key(ch, size);
-            if let std::collections::hash_map::Entry::Vacant(slot) = cache.0.entry(key) {
+            let index = font.lookup_glyph_index(ch);
+            let key = glyph_key(index, size);
+            if !cache.glyphs.contains_key(&key) {
                 // Size the glyph from its metrics before rasterizing it.
-                let m = font.metrics(ch, size);
+                let m = font.metrics_indexed(index, size);
                 let max = (size * MAX_GLYPH_EM).max(1.0);
                 // Also bound the bitmap by the canvas: at a huge font size an
                 // ordinary glyph is a bitmap of gigabytes, and nothing that big
@@ -1042,9 +1057,9 @@ impl Canvas {
                     px += m.advance_width;
                     continue;
                 }
-                slot.insert(font.rasterize(ch, size));
+                cache.insert(key, font.rasterize_indexed(index, size));
             }
-            let (metrics, bitmap) = &cache.0[&key];
+            let (metrics, bitmap) = &cache.glyphs[&key];
             let gx = (px + metrics.xmin as f32).round() as i32;
             // fontdue ymin: pixels above baseline the bottom of the bitmap sits.
             // Positive = above baseline (ascenders). Negative = below (descenders).
@@ -1294,27 +1309,58 @@ impl Canvas {
 
 // ── Glyph cache ───────────────────────────────────────────────────────────────
 
-struct GlyphCache(HashMap<(char, u32), (Metrics, Vec<u8>)>);
+/// Most bytes of glyph bitmaps one [`GlyphCache`] keeps. A scene's text uses a
+/// few hundred glyphs of a few hundred bytes each; a label of tens of thousands
+/// of distinct characters at a large size could otherwise keep gigabytes.
+const MAX_GLYPH_CACHE_BYTES: usize = 64 << 20;
+
+/// Rasterized glyphs for one font, keyed by glyph index and size, so characters
+/// that share a glyph share one bitmap. When adding a bitmap would take the
+/// total past [`MAX_GLYPH_CACHE_BYTES`] the cache is emptied first, so it holds
+/// at most that much (or one glyph, if a single glyph is larger).
+struct GlyphCache {
+    glyphs: HashMap<(u16, u32), (Metrics, Vec<u8>)>,
+    bytes: usize,
+}
 
 impl GlyphCache {
     fn new() -> Self {
-        Self(HashMap::new())
+        Self {
+            glyphs: HashMap::new(),
+            bytes: 0,
+        }
+    }
+
+    fn insert(&mut self, key: (u16, u32), glyph: (Metrics, Vec<u8>)) {
+        let n = glyph.1.len();
+        if self.bytes.saturating_add(n) > MAX_GLYPH_CACHE_BYTES {
+            self.glyphs.clear();
+            self.bytes = 0;
+        }
+        self.bytes += n;
+        self.glyphs.insert(key, glyph);
     }
 }
 
-/// Cache key: char + size in thousandths of a pixel (avoids f32 as HashMap key).
+/// Cache key: glyph index + size in thousandths of a pixel (avoids f32 as
+/// HashMap key).
 #[inline]
-fn glyph_key(ch: char, size: f32) -> (char, u32) {
-    (ch, (size * 1000.0).round() as u32)
+fn glyph_key(index: u16, size: f32) -> (u16, u32) {
+    (index, (size * 1000.0).round() as u32)
 }
 
 /// Width of `text`, from cached glyphs or the font's metrics. Measuring
 /// never rasterizes: fontdue's `metrics` gives the same advance.
 fn measure_text(text: &str, size: f32, font: &Font, cache: &mut GlyphCache) -> f32 {
     text.chars()
-        .map(|ch| match cache.0.get(&glyph_key(ch, size)) {
-            Some((m, _)) => m.advance_width,
-            None => font.metrics(ch, size).advance_width,
+        .map(|ch| {
+            match cache
+                .glyphs
+                .get(&glyph_key(font.lookup_glyph_index(ch), size))
+            {
+                Some((m, _)) => m.advance_width,
+                None => font.metrics(ch, size).advance_width,
+            }
         })
         .sum()
 }

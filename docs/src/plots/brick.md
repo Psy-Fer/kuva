@@ -189,6 +189,12 @@ for issue in plot.strigar_issues() {
         StrigarIssue::PlotTooLarge { row, bricks } => {
             eprintln!("row {row}: {bricks} more bricks would pass the plot limit");
         }
+        StrigarIssue::KmerTooLong { row, length } => {
+            eprintln!("row {row}: a {length}-character k-mer is over the limit");
+        }
+        StrigarIssue::TooManyRuns { row, runs } => {
+            eprintln!("row {row}: {runs} runs is over the per-row limit");
+        }
     }
 }
 ```
@@ -225,6 +231,18 @@ with `with_values`), about 400 bytes to 1.2 KB of memory while rendering, so a
 plot at the limit uses roughly 200 to 600 MB. Plain sequences and flanks are
 not counted against these limits, since they are one brick per input
 character.
+
+Two more limits bound the work a row can cause without drawing many bricks:
+
+- a k-mer in a row's motif map may be at most `MAX_STRIGAR_KMER_LEN`
+  (10,000) characters; a row with a longer one is rejected with
+  `StrigarIssue::KmerTooLong`;
+- a row may have at most `MAX_STRIGAR_ROW_RUNS` (100,000) runs, counting
+  runs with a count of 0, which draw nothing; a row with more is rejected with
+  `StrigarIssue::TooManyRuns`.
+
+Each distinct k-mer is put in its canonical rotation once per plot, in time
+linear in its length.
 
 ### Aligning reads by genomic position
 

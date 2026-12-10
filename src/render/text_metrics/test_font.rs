@@ -226,6 +226,14 @@ pub fn format12(groups: &[(u32, u32, u32)]) -> Vec<u8> {
     t
 }
 
+/// A format-13 (many-to-one) subtable with the given `(start, end, glyph)`
+/// groups.
+pub fn format13(groups: &[(u32, u32, u32)]) -> Vec<u8> {
+    let mut t = format12(groups);
+    t[..2].copy_from_slice(&be16(13));
+    t
+}
+
 /// A cmap with `records` Windows/UCS-4 encoding records, all pointing at the
 /// one `subtable`.
 pub fn cmap(records: u16, subtable: Vec<u8>) -> Vec<u8> {
