@@ -209,7 +209,7 @@ let plot = BarPlot::new()
 
 ## Baseline
 
-Bars start at `0` by default. `.with_baseline(b)` starts them at `b` instead, and each bar runs from the baseline to its value. This suits quantities that are negative by nature, such as levels in dB: with a baseline at the bottom of the axis, the bars rise from it instead of hanging from zero. Stacked segments keep their lengths and stack up from the baseline. The value axis always includes the baseline.
+Bars start at `0` by default. `.with_baseline(b)` starts them at `b` instead, and each bar runs from the baseline to its value. This suits quantities that are negative by nature, such as levels in dB: with a baseline at the bottom of the axis, the bars rise from it instead of hanging from zero. Stacked segments keep their lengths and stack up from the baseline. The value axis always includes the baseline, and when the baseline is the lowest value on it the axis starts there, so the bars sit on the axis without `with_y_axis_min`. The example below sets both limits anyway to fix the top of the axis at `-30`. A baseline between ticks gives an axis end with no tick on it.
 
 ```rust,no_run
 use kuva::plot::BarPlot;

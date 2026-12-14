@@ -1082,6 +1082,7 @@ fn clone_layout_inner(l: &Layout, categories: bool) -> Layout {
     new.minor_ticks = l.minor_ticks;
     new.x_minor_ticks = l.x_minor_ticks;
     new.y_minor_ticks = l.y_minor_ticks;
+    new.x_integer_minor_ticks = l.x_integer_minor_ticks;
     new.show_minor_grid = l.show_minor_grid;
     new.x_label_offset = l.x_label_offset;
     new.y_label_offset = l.y_label_offset;
