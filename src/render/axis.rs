@@ -302,6 +302,44 @@ fn compute_minor_ticks(
         .collect()
 }
 
+/// The sub-interval count nearest `n` that splits a major step into whole
+/// numbers: the step's divisors are the candidate counts, and a tie goes to the
+/// finer one. `None` (no minor ticks) when the step isn't a whole number of at
+/// least 2, or is too large to factor quickly.
+fn integer_subdivisions(step: f64, n: u32) -> Option<u32> {
+    let rounded = step.round();
+    if !(2.0..=1e12).contains(&rounded) || (step - rounded).abs() > 1e-9 * rounded {
+        return None;
+    }
+    let s = rounded as u64;
+    let target = n as u64;
+    let mut best: Option<u64> = None;
+    let mut consider = |c: u64| {
+        if c < 2 || c > u32::MAX as u64 {
+            return;
+        }
+        let better = match best {
+            None => true,
+            Some(b) => {
+                let (dc, db) = (c.abs_diff(target), b.abs_diff(target));
+                dc < db || (dc == db && c > b)
+            }
+        };
+        if better {
+            best = Some(c);
+        }
+    };
+    let mut d = 1u64;
+    while d * d <= s {
+        if s.is_multiple_of(d) {
+            consider(d);
+            consider(s / d);
+        }
+        d += 1;
+    }
+    best.map(|c| c as u32)
+}
+
 /// Minor ticks for a log axis whose major ticks were given by hand: `n`
 /// subdivisions of each decade (`9` marks 2 to 9 times each power of ten),
 /// leaving out any that sit on a major tick.
@@ -473,8 +511,18 @@ pub fn add_axes_and_grid(scene: &mut Scene, computed: &ComputedLayout, layout: &
     // On a broken axis each segment extrapolates with its own step.
     // A log axis with hand-picked ticks (20, 50, 100, ...) takes its minors from
     // the decades instead, so `9` still marks 2 to 9 in each decade.
+    // `x_integer_minor_ticks` changes the count so minors land on whole numbers,
+    // from the main tick step (a broken axis uses it for both segments).
+    let x_minor_n = match (computed.x_minor_ticks, &x_spacing) {
+        (Some(n), TickSpacing::Arithmetic(step))
+            if layout.x_integer_minor_ticks && !layout.log_x && layout.x_datetime.is_none() =>
+        {
+            integer_subdivisions(*step, n)
+        }
+        (n, _) => n,
+    };
     let x_minor = if layout.x_categories.is_none() {
-        computed.x_minor_ticks.map(|n| {
+        x_minor_n.map(|n| {
             if layout.log_x && computed.x_tick_values.is_some() {
                 decade_minor_ticks(computed.x_range, &x_ticks, n)
             } else {
@@ -510,10 +558,22 @@ pub fn add_axes_and_grid(scene: &mut Scene, computed: &ComputedLayout, layout: &
         None
     };
 
-    // Draw minor gridlines (before major so major renders on top)
+    // Draw minor gridlines (before major so major renders on top).
+    // Minor ticks leave out the major positions. When the major grid is off
+    // (`with_show_grid(false)`, or plots that turn it off such as brick and
+    // horizon), draw minor lines there too, so the minor grid has no hole at
+    // each major tick. The line on the axis itself is skipped, as for major lines.
     if computed.show_minor_grid {
+        let fill_majors = !layout.show_grid;
         if let Some(ref mx) = x_minor {
-            for tx in mx {
+            let x_axis_edge = computed.margin_left;
+            let majors = x_ticks.iter().filter(|&&tx| {
+                fill_majors
+                    && (layout.log_x
+                        || layout.x_datetime.is_some()
+                        || (map_x(tx) - x_axis_edge).abs() >= 1.0)
+            });
+            for tx in mx.iter().chain(majors) {
                 let x = map_x(*tx);
                 scene.add(Primitive::Line {
                     x1: x,
@@ -527,7 +587,14 @@ pub fn add_axes_and_grid(scene: &mut Scene, computed: &ComputedLayout, layout: &
             }
         }
         if let Some(ref my) = y_minor {
-            for ty in my {
+            let y_axis_edge = computed.height - computed.margin_bottom;
+            let majors = y_ticks.iter().filter(|&&ty| {
+                fill_majors
+                    && (layout.log_y
+                        || layout.y_datetime.is_some()
+                        || (map_y(ty) - y_axis_edge).abs() >= 1.0)
+            });
+            for ty in my.iter().chain(majors) {
                 let y = map_y(*ty);
                 scene.add(Primitive::Line {
                     x1: computed.margin_left,

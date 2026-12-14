@@ -857,3 +857,122 @@ fn brick_and_horizon_plots_draw_no_grid() {
     let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
     assert!(major_grid_lines(&svg).0 > 0, "horizon with_show_grid(true)");
 }
+
+/// With the major grid off and the minor grid on, minor lines also fill the
+/// major tick positions, so the grid is evenly spaced with no hole at each
+/// major tick. The line on the axis itself is left out, as for major lines.
+#[test]
+fn minor_grid_without_major_grid_has_no_holes() {
+    let layout = || {
+        Layout::new((0.0, 13.0), (0.0, 5.0))
+            .with_x_axis_min(0.0)
+            .with_x_axis_max(10.0)
+            .with_minor_ticks(4)
+            .with_show_minor_grid(true)
+    };
+    let positions = |svg: &str| {
+        let attr = |tag: &str, name: &str| -> f64 {
+            let key = format!("{name}=\"");
+            let start = tag.find(&key).unwrap() + key.len();
+            tag[start..].split('"').next().unwrap().parse().unwrap()
+        };
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        for tag in svg.split("<line").skip(1) {
+            let tag = tag.split('>').next().unwrap();
+            if !tag.contains("stroke=\"#cccccc\"") {
+                continue;
+            }
+            if attr(tag, "x1") == attr(tag, "x2") {
+                xs.push(attr(tag, "x1"));
+            } else {
+                ys.push(attr(tag, "y1"));
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        ys.sort_by(f64::total_cmp);
+        (xs, ys)
+    };
+    let even = |v: &[f64]| {
+        let steps: Vec<f64> = v.windows(2).map(|w| w[1] - w[0]).collect();
+        steps.iter().all(|s| (s - steps[0]).abs() < 0.05)
+    };
+
+    let svg = scatter_svg(layout().with_show_grid(false));
+    common::write_test_output("test_outputs/tick_control_minor_grid_only.svg", &svg).unwrap();
+    let (xs, ys) = positions(&svg);
+    assert!(xs.len() > 4 && even(&xs), "uneven x minor grid: {xs:?}");
+    assert!(ys.len() > 4 && even(&ys), "uneven y minor grid: {ys:?}");
+
+    // With the major grid on, the same positions get lines: major lines at the
+    // major ticks, minor lines between.
+    let (on_xs, on_ys) = positions(&scatter_svg(layout()));
+    assert_eq!((on_xs, on_ys), (xs, ys));
+}
+
+/// `with_x_integer_minor_ticks` changes the minor count so minors land on whole
+/// numbers: the divisor of the major step nearest the requested count.
+#[test]
+fn x_integer_minor_ticks_land_on_whole_numbers() {
+    // Minor gridlines only (major grid off is covered elsewhere): width 0.5.
+    let minor_xs_n = |range: (f64, f64), step: f64, n: u32, integer: bool| -> Vec<f64> {
+        let layout = Layout::new(range, (0.0, 1.0))
+            .with_x_axis_min(range.0)
+            .with_x_axis_max(range.1)
+            .with_x_tick_step(step)
+            .with_x_minor_ticks(n)
+            .with_show_minor_grid(true)
+            .with_x_integer_minor_ticks(integer);
+        let computed = ComputedLayout::from_layout(&layout);
+        let svg = scatter_svg(layout);
+        let (left, right) = (computed.margin_left, computed.width - computed.margin_right);
+        let per_unit = (right - left) / (range.1 - range.0);
+        let mut xs: Vec<f64> = svg
+            .split("<line")
+            .skip(1)
+            .map(|t| t.split('>').next().unwrap())
+            .filter(|t| t.contains("stroke=\"#cccccc\"") && t.contains("stroke-width=\"0.5\""))
+            .filter_map(|t| {
+                let x1 = t
+                    .split("x1=\"")
+                    .nth(1)?
+                    .split('"')
+                    .next()?
+                    .parse::<f64>()
+                    .ok()?;
+                let x2 = t
+                    .split("x2=\"")
+                    .nth(1)?
+                    .split('"')
+                    .next()?
+                    .parse::<f64>()
+                    .ok()?;
+                (x1 == x2).then(|| ((x1 - left) / per_unit * 100.0).round() / 100.0 + range.0)
+            })
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        xs
+    };
+    let minor_xs = |range, step, integer| minor_xs_n(range, step, 4, integer);
+    let whole = |from: i32, to: i32, by: i32, skip: i32| -> Vec<f64> {
+        (from..=to)
+            .step_by(by as usize)
+            .filter(|v| v % skip != 0)
+            .map(f64::from)
+            .collect()
+    };
+
+    // Step 5, 4 requested: off gives 1.25 spacing, on gives every position.
+    let off = minor_xs((0.0, 20.0), 5.0, false);
+    assert_eq!(off.len(), 12, "{off:?}");
+    assert!(off.contains(&1.25), "{off:?}");
+    assert_eq!(minor_xs((0.0, 20.0), 5.0, true), whole(1, 19, 1, 5));
+    // Step 10: 5 sub-intervals (every 2) is nearest to 4.
+    assert_eq!(minor_xs((0.0, 20.0), 10.0, true), whole(2, 18, 2, 10));
+    // Step 50: every 10.
+    assert_eq!(minor_xs((0.0, 100.0), 50.0, true), whole(10, 90, 10, 50));
+    // A step of 1, or one that isn't whole, leaves no room for whole-number minors.
+    assert!(minor_xs((0.0, 5.0), 1.0, true).is_empty());
+    assert!(minor_xs((0.0, 10.0), 2.5, true).is_empty());
+    // Step 4 with 3 requested: 2 and 4 sub-intervals are equally near, the finer wins.
+    assert_eq!(minor_xs_n((0.0, 8.0), 4.0, 3, true), whole(1, 7, 1, 4));
+}

@@ -610,6 +610,9 @@ pub struct Layout {
     pub x_minor_ticks: Option<u32>,
     /// Minor tick sub-intervals for the y-axis only; overrides `minor_ticks`.
     pub y_minor_ticks: Option<u32>,
+    /// Keep x-axis minor ticks on whole numbers, for axes of discrete positions
+    /// such as nucleotides; see [`Layout::with_x_integer_minor_ticks`].
+    pub x_integer_minor_ticks: bool,
     /// Draw faint gridlines at minor tick positions, on each axis that has
     /// minor ticks.
     pub show_minor_grid: bool,
@@ -796,6 +799,7 @@ impl Layout {
             minor_ticks: None,
             x_minor_ticks: None,
             y_minor_ticks: None,
+            x_integer_minor_ticks: false,
             show_minor_grid: false,
             x_label_offset: (0.0, 0.0),
             y_label_offset: (0.0, 0.0),
@@ -1970,6 +1974,11 @@ impl Layout {
         // UpSet plots manage their own axes; disable the standard grid.
         if plots.iter().any(|p| matches!(p, Plot::UpSet(_))) {
             layout.show_grid = false;
+        }
+
+        // Brick positions are whole nucleotides, so a minor tick at 1.25 means nothing.
+        if plots.iter().any(|p| matches!(p, Plot::Brick(_))) {
+            layout.x_integer_minor_ticks = true;
         }
 
         // Brick rows and horizon bands fill the plot area: gridlines would show
@@ -3286,6 +3295,17 @@ impl Layout {
     /// With [`Layout::with_show_minor_grid`], only this axis gets minor grid lines.
     pub fn with_y_minor_ticks(mut self, n: u32) -> Self {
         self.y_minor_ticks = Some(n);
+        self
+    }
+    /// Keep x-axis minor ticks on whole numbers, for axes of discrete positions
+    /// such as nucleotides. The requested sub-interval count is changed to the
+    /// nearest count that divides the major step into whole numbers: a step of 5
+    /// gets a minor tick at every position, a step of 10 gets one every 2 (5
+    /// sub-intervals), a step of 50 one every 10. A major step under 2, or one
+    /// that isn't a whole number, gets no minor ticks. Ignored on log and date
+    /// axes. [`Layout::auto_from_plots`] turns this on for brick plots.
+    pub fn with_x_integer_minor_ticks(mut self, v: bool) -> Self {
+        self.x_integer_minor_ticks = v;
         self
     }
     pub fn with_show_minor_grid(mut self, v: bool) -> Self {
