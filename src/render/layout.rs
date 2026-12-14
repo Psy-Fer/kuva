@@ -44,11 +44,18 @@ pub(crate) const SUBTITLE_SIZE_RATIO: f64 = 0.7;
 /// dark themes. 0.4 reproduces the familiar grey for black text on white.
 pub(crate) const SUBTITLE_MUTE: f64 = 0.4;
 
+/// Largest number of decimal places [`TickFormat::Fixed`] and
+/// [`SlopeValueFormat::Fixed`](crate::plot::SlopeValueFormat::Fixed) write. A
+/// larger precision is treated as this one: an `f64` has at most 17
+/// significant digits, and formatting panics above `u16::MAX` places.
+pub const MAX_FIXED_DECIMALS: usize = 30;
+
 /// Controls how tick labels are formatted on an axis.
 pub enum TickFormat {
     /// Smart default: integers as "5", minimal decimals, scientific notation for extremes.
     Auto,
-    /// Exactly n decimal places: `Fixed(2)` → `"3.14"`.
+    /// Exactly n decimal places: `Fixed(2)` → `"3.14"`. At most
+    /// [`MAX_FIXED_DECIMALS`] are written.
     Fixed(usize),
     /// Round to nearest integer: `"5"`.
     Integer,
@@ -97,7 +104,7 @@ impl TickFormat {
         let v = if v == 0.0 { 0.0 } else { v };
         match self {
             Self::Auto => tick_format_auto(v),
-            Self::Fixed(n) => format!("{:.*}", n, v),
+            Self::Fixed(n) => format!("{:.*}", (*n).min(MAX_FIXED_DECIMALS), v),
             Self::Integer => format!("{:.0}", v),
             Self::Sci => tick_format_sci(v),
             Self::Percent => format!("{:.1}%", v * 100.0),
@@ -1316,12 +1323,12 @@ impl Layout {
                 if net.legend_label.is_some() {
                     has_legend = true;
                     // Measure group labels, or node labels if no groups.
-                    let mut seen_groups: Vec<&str> = Vec::new();
+                    let mut seen_groups: std::collections::HashSet<&str> =
+                        std::collections::HashSet::new();
                     for node in &net.nodes {
                         if let Some(ref g) = node.group {
-                            if !seen_groups.contains(&g.as_str()) {
+                            if seen_groups.insert(g.as_str()) {
                                 note_legend_label(&mut max_label_len, &mut label_needs, g, 0);
-                                seen_groups.push(g);
                             }
                         }
                     }
@@ -1336,8 +1343,9 @@ impl Layout {
             if let Plot::PhyloTree(t) = plot {
                 if t.legend_label.is_some() {
                     has_legend = true;
-                    for (node_id, _) in &t.clade_colors {
-                        let lbl = t.nodes[*node_id].label.as_deref().unwrap_or("");
+                    // Ids outside `nodes` get no legend entry.
+                    for node in t.clade_colors.iter().filter_map(|(id, _)| t.nodes.get(*id)) {
+                        let lbl = node.label.as_deref().unwrap_or("");
                         note_legend_label(&mut max_label_len, &mut label_needs, lbl, 0);
                     }
                 }
@@ -1674,7 +1682,7 @@ impl Layout {
                 if wp.legend_label.is_some() {
                     has_legend = true;
                     let total: f64 = wp.categories.iter().map(|c| c.value).sum();
-                    let n_cells = wp.rows * wp.cols;
+                    let n_cells = wp.drawable_cells().unwrap_or(0);
                     // Use largest-remainder counts to compute annotated label lengths
                     let counts = crate::render::render::waffle_largest_remainder(
                         &wp.categories.iter().map(|c| c.value).collect::<Vec<_>>(),
@@ -1961,6 +1969,16 @@ impl Layout {
 
         // UpSet plots manage their own axes; disable the standard grid.
         if plots.iter().any(|p| matches!(p, Plot::UpSet(_))) {
+            layout.show_grid = false;
+        }
+
+        // Brick rows and horizon bands fill the plot area: gridlines would show
+        // through translucent horizon bands and leave a stray line past the
+        // bricks. `with_show_grid(true)` afterwards turns them back on.
+        if plots
+            .iter()
+            .any(|p| matches!(p, Plot::Brick(_) | Plot::Horizon(_)))
+        {
             layout.show_grid = false;
         }
 
@@ -3164,8 +3182,11 @@ impl Layout {
         self
     }
 
+    /// The terminal height in rows, for layout that targets the terminal
+    /// backend. Capped at [`MAX_TERM_ROWS`](crate::backend::terminal::MAX_TERM_ROWS),
+    /// the most rows that backend draws.
     pub fn with_term_rows(mut self, rows: u32) -> Self {
-        self.term_rows = Some(rows);
+        self.term_rows = Some(rows.min(crate::backend::terminal::MAX_TERM_ROWS as u32));
         self
     }
 
@@ -3249,6 +3270,8 @@ impl Layout {
     /// Minor ticks on both axes: `n` sub-intervals between major ticks (5 draws
     /// 4 minor marks per gap). An axis given its own count with
     /// [`Layout::with_x_minor_ticks`] / [`Layout::with_y_minor_ticks`] uses that.
+    /// An axis that would get more than 100,000 minor ticks gets none, the same
+    /// limit as for major ticks.
     pub fn with_minor_ticks(mut self, n: u32) -> Self {
         self.minor_ticks = Some(n);
         self
@@ -3674,16 +3697,20 @@ fn stack_axis(
     } else {
         (hi - lo).max(f64::EPSILON)
     };
+    // The seed is capped so a very wide range (about 28 decades on a log axis)
+    // can't overflow it to infinity.
     let mut top = if log {
-        hi * span.powi(10)
+        (hi * span.powi(10)).min(f64::MAX)
     } else {
-        hi + span * 100.0
+        (hi + span * 100.0).min(MAX_LINEAR_AXIS_END)
     };
     let need = need.min(room(top));
     let mut bottom = hi;
     for _ in 0..80 {
+        // The geometric mean is taken as sqrt * sqrt because the product
+        // overflows when `top` is near f64::MAX.
         let mid = if log {
-            (bottom * top).sqrt()
+            bottom.sqrt() * top.sqrt()
         } else {
             (bottom + top) / 2.0
         };
@@ -3694,6 +3721,44 @@ fn stack_axis(
         }
     }
     (BracketStack { base, pitch_px }, top, false)
+}
+
+/// The largest magnitude a linear axis end can have: half of `f64::MAX`, so the
+/// span `hi - lo` of any range made of two such ends is still finite.
+pub(crate) const MAX_LINEAR_AXIS_END: f64 = f64::MAX / 2.0;
+
+/// Largest pixel coordinate, either side of zero, that the `map_*` functions
+/// return. A value far outside the axis range (an arrow tip a million plot
+/// widths away, or data near `f64::MAX` past a clamped axis end) would
+/// otherwise map to an infinite coordinate, and lines or paths through it come
+/// out as `inf` and `NaN`. 1e9 is far off any canvas and still fits in an
+/// `i32`, which some rasterisers convert to. A line to a clamped point keeps
+/// its start, but its direction can change when only one coordinate is
+/// clamped; only points at least this far off the canvas are affected.
+pub const MAX_PIXEL_COORD: f64 = 1e9;
+
+#[inline(always)]
+fn clamp_px(v: f64) -> f64 {
+    v.clamp(-MAX_PIXEL_COORD, MAX_PIXEL_COORD)
+}
+
+/// Make a resolved axis range finite. Data, padding, nice rounding or bracket
+/// growth near `f64::MAX`, or an infinite value passed through the library API,
+/// can leave an end at infinity, and the tick, mapping and stacking code
+/// downstream assumes finite ends. A log axis end is clamped to `±f64::MAX`
+/// (only the ratio of the ends matters there), a linear one to
+/// `±MAX_LINEAR_AXIS_END` so the span stays finite. A NaN end becomes the
+/// default end of an empty axis (0 and 1, or 1 and 10 on a log axis). Data
+/// beyond the clamped range is drawn outside the axis like any other value
+/// past an explicit limit.
+pub(crate) fn finite_axis_range((lo, hi): (f64, f64), log: bool) -> (f64, f64) {
+    let (top, lo_nan, hi_nan) = if log {
+        (f64::MAX, 1.0, 10.0)
+    } else {
+        (MAX_LINEAR_AXIS_END, 0.0, 1.0)
+    };
+    let fix = |v: f64, nan: f64| if v.is_nan() { nan } else { v.clamp(-top, top) };
+    (fix(lo, lo_nan), fix(hi, hi_nan))
 }
 
 /// Resolve every bracket's orientation and span, assign stacking levels per
@@ -4400,13 +4465,15 @@ impl ComputedLayout {
                 // entries into at most that many columns (one line each when the
                 // count covers every entry, so the legend is a single row).
                 let want = layout.legend_columns.min(lines.len());
-                let total: usize = lines.iter().sum();
+                let total = lines.iter().fold(0usize, |a, &l| a.saturating_add(l));
                 let tallest = lines.iter().copied().max().unwrap_or(1);
-                let mut budget = total.div_ceil(want).max(tallest);
-                while render_utils::legend_columns(&lines, budget).len() > want {
-                    budget += 1;
-                }
-                legend_line_budget = budget;
+                let lo = total.div_ceil(want).max(tallest);
+                // Binary search: a larger budget never needs more columns, and `total`
+                // lines always fit in one.
+                legend_line_budget = render_utils::smallest_cap(lo, lo.max(total), |b| {
+                    render_utils::legend_column_count(&lines, b) <= want
+                })
+                .unwrap_or(lo);
             }
             let cols = render_utils::legend_columns(&lines, legend_line_budget);
             if cols.len() > 1 {
@@ -4625,11 +4692,22 @@ impl ComputedLayout {
             false,
         );
 
-        // Apply explicit axis-range overrides (after auto-ranging).
-        let x_min = layout.x_axis_min.unwrap_or(x_min);
-        let x_max = layout.x_axis_max.unwrap_or(x_max);
-        let y_min = layout.y_axis_min.unwrap_or(y_min);
-        let y_max = layout.y_axis_max.unwrap_or(y_max);
+        // Apply explicit axis-range overrides (after auto-ranging), then make
+        // the ranges finite before breaks and brackets use them.
+        let (x_min, x_max) = finite_axis_range(
+            (
+                layout.x_axis_min.unwrap_or(x_min),
+                layout.x_axis_max.unwrap_or(x_max),
+            ),
+            layout.log_x,
+        );
+        let (y_min, y_max) = finite_axis_range(
+            (
+                layout.y_axis_min.unwrap_or(y_min),
+                layout.y_axis_max.unwrap_or(y_max),
+            ),
+            layout.log_y,
+        );
 
         // Axis breaks apply to linear, numeric axes without equal-aspect and
         // must lie strictly inside the resolved range (before any growth for
@@ -4748,7 +4826,8 @@ impl ComputedLayout {
                 layout.y_axis_max.is_some(),
             );
         }
-        let ((x_min, x_max), (y_min, y_max)) = (wx, wy);
+        let (x_min, x_max) = finite_axis_range(wx, layout.log_x);
+        let (y_min, y_max) = finite_axis_range(wy, layout.log_y);
         let y2_range = layout.y2_range.map(|range| {
             resolve_axis_range(
                 range,
@@ -4779,18 +4858,22 @@ impl ComputedLayout {
         } else {
             y2_range
         };
+        let y2_range = y2_range.map(|r| finite_axis_range(r, layout.log_y2));
 
-        let x2_range = layout.x2_range.map(|range| {
-            resolve_axis_range(
-                range,
-                layout.data_x2_range,
-                x_ticks,
-                layout.log_x2,
-                false,
-                layout.clamp_axis,
-                false,
-            )
-        });
+        let x2_range = layout
+            .x2_range
+            .map(|range| {
+                resolve_axis_range(
+                    range,
+                    layout.data_x2_range,
+                    x_ticks,
+                    layout.log_x2,
+                    false,
+                    layout.clamp_axis,
+                    false,
+                )
+            })
+            .map(|r| finite_axis_range(r, layout.log_x2));
 
         // Quantise legend line-height to a whole number of terminal rows so that
         // every legend entry maps to a distinct row without gaps.
@@ -5138,6 +5221,11 @@ impl ComputedLayout {
 
     #[inline(always)]
     pub fn map_x(&self, x: f64) -> f64 {
+        clamp_px(self.map_x_unclamped(x))
+    }
+
+    #[inline(always)]
+    fn map_x_unclamped(&self, x: f64) -> f64 {
         if self.log_x {
             self.x_offset + x.max(1e-10).log10() * self.x_scale
         } else if let Some(b) = self.x_break_px {
@@ -5155,6 +5243,11 @@ impl ComputedLayout {
 
     #[inline(always)]
     pub fn map_y(&self, y: f64) -> f64 {
+        clamp_px(self.map_y_unclamped(y))
+    }
+
+    #[inline(always)]
+    fn map_y_unclamped(&self, y: f64) -> f64 {
         if self.log_y {
             self.y_offset - y.max(1e-10).log10() * self.y_scale
         } else if let Some(b) = self.y_break_px {
@@ -5171,6 +5264,10 @@ impl ComputedLayout {
     }
 
     pub fn map_y2(&self, y: f64) -> f64 {
+        clamp_px(self.map_y2_unclamped(y))
+    }
+
+    fn map_y2_unclamped(&self, y: f64) -> f64 {
         if let Some((y2_min, y2_max)) = self.y2_range {
             let ph = self.plot_height();
             if self.log_y2 {
@@ -5188,6 +5285,10 @@ impl ComputedLayout {
 
     /// Map a value on the secondary X-axis (drawn on top) to a pixel X coordinate.
     pub fn map_x2(&self, x: f64) -> f64 {
+        clamp_px(self.map_x2_unclamped(x))
+    }
+
+    fn map_x2_unclamped(&self, x: f64) -> f64 {
         if let Some((x2_min, x2_max)) = self.x2_range {
             let pw = self.plot_width();
             if self.log_x2 {

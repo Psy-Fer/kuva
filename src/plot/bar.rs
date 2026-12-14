@@ -307,9 +307,15 @@ impl BarPlot {
     /// baseline to its value, so negative quantities such as dBFS levels
     /// (`-75`, `-60`, ...) rise from `with_baseline(-120.0)` instead of hanging
     /// from zero. Stacked segments keep their lengths and stack up from the
-    /// baseline. The value axis always includes the baseline.
+    /// baseline. The value axis always includes the baseline. When the baseline
+    /// is the lowest value on the axis (or the highest, for bars hanging below
+    /// it), [`Layout::auto_from_plots`](crate::render::layout::Layout::auto_from_plots)
+    /// ends the axis there by setting `y_axis_min` (or `y_axis_max`; the x
+    /// limits for horizontal bars), so the bars sit on the axis. A baseline
+    /// between ticks gives an axis end with no tick on it.
     ///
-    /// A log value axis needs a positive baseline, since it can't show `0`.
+    /// A non-finite baseline is treated as `0`. A log value axis needs a
+    /// positive baseline, since it can't show `0`.
     pub fn with_baseline(mut self, baseline: f64) -> Self {
         self.baseline = if baseline.is_finite() { baseline } else { 0.0 };
         self

@@ -5,10 +5,10 @@ on:
     branches: [main, dev]
   workflow_dispatch:
 
+# Only the deploy job gets the Pages and OIDC permissions; the build job runs
+# mdBook and cargo, so it keeps the read-only token.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -23,10 +23,17 @@ jobs:
         with:
           persist-credentials: false
 
+      # A release file can be replaced under the same URL, so the download is
+      # checked against the SHA-256 recorded when this version was pinned.
+      # Update both together when bumping mdBook.
       - name: Install mdBook
+        env:
+          MDBOOK_URL: https://github.com/rust-lang/mdBook/releases/download/v0.4.43/mdbook-v0.4.43-x86_64-unknown-linux-gnu.tar.gz
+          MDBOOK_SHA256: d20c2f20eb1c117dc5ebeec120e2d2f6455c90fe8b4f21b7466625d8b67b9e60
         run: |
-          curl -sSL https://github.com/rust-lang/mdBook/releases/download/v0.4.43/mdbook-v0.4.43-x86_64-unknown-linux-gnu.tar.gz \
-            | tar -xz --directory=/usr/local/bin
+          curl -sSfL -o "$RUNNER_TEMP/mdbook.tar.gz" "$MDBOOK_URL"
+          echo "$MDBOOK_SHA256  $RUNNER_TEMP/mdbook.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/mdbook.tar.gz" --directory=/usr/local/bin
 
       - name: Build book
         run: mdbook build docs
@@ -50,6 +57,9 @@ jobs:
     needs: build
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

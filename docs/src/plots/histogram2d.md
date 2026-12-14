@@ -199,8 +199,8 @@ Two-dimensional histogram (density grid) from two numeric columns.
 |---|---|---|
 | `--x <COL>` | `0` | X-axis column |
 | `--y <COL>` | `1` | Y-axis column |
-| `--bins-x <N>` | `10` | Number of bins on the X axis |
-| `--bins-y <N>` | `10` | Number of bins on the Y axis |
+| `--bins-x <N>` | `10` | Number of bins on the X axis (at least 1; `--bins-x` times `--bins-y` at most 1,000,000) |
+| `--bins-y <N>` | `10` | Number of bins on the Y axis (at least 1) |
 | `--colormap <NAME>` | `viridis` | Color map: `viridis`, `inferno`, `turbo`, `grayscale` |
 | `--correlation` | off | Overlay Pearson correlation coefficient |
 | `--log-count` | off | Log-scale the color mapping via `log₁₀(count+1)`. Useful when a dense core dominates the color scale and hides structure in surrounding low-density regions. Colorbar label updates to "log₁₀(Count + 1)" with tick marks at actual count values (1, 10, 100, …). |

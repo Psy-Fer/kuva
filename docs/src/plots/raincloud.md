@@ -103,7 +103,7 @@ let plot = RaincloudPlot::new()
     .with_bandwidth(0.4);
 ```
 
-`.with_kde_samples(n)` controls how many points the KDE is evaluated at (default `200`). The default is adequate for most datasets.
+`.with_kde_samples(n)` controls how many points the KDE is evaluated at (default `200`). The default is adequate for most datasets. At most 10,000 (`MAX_KDE_SAMPLES`); a larger count is drawn as 10,000 and adds a `count.capped` warning.
 
 ---
 
@@ -270,7 +270,7 @@ Raincloud plot — combines a half-violin KDE cloud, box-and-whisker, and jitter
 | `--group-col <COL>` | `0` | Group label column |
 | `--value-col <COL>` | `1` | Numeric value column |
 | `--color <CSS>` | — | Color for single-group plots |
-| `--bandwidth <F>` | auto | KDE bandwidth (Silverman's rule by default) |
+| `--bandwidth <F>` | auto | KDE bandwidth (Silverman's rule by default); must be a finite number above 0 |
 | `--no-cloud` | off | Hide the half-violin KDE |
 | `--no-box` | off | Hide the box-and-whisker |
 | `--no-rain` | off | Hide the jittered raw points |

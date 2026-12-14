@@ -189,6 +189,12 @@ for issue in plot.strigar_issues() {
         StrigarIssue::PlotTooLarge { row, bricks } => {
             eprintln!("row {row}: {bricks} more bricks would pass the plot limit");
         }
+        StrigarIssue::KmerTooLong { row, length } => {
+            eprintln!("row {row}: a {length}-character k-mer is over the limit");
+        }
+        StrigarIssue::TooManyRuns { row, runs } => {
+            eprintln!("row {row}: {runs} runs is over the per-row limit");
+        }
     }
 }
 ```
@@ -211,15 +217,32 @@ the run counts in the data rather than from the length of the input: `1000000A`
 is nine characters and a million bricks. Two limits keep a bad count from
 exhausting memory:
 
-- a row may expand to at most `MAX_STRIGAR_ROW_BRICKS` (1,000,000) bricks;
+- a row may expand to at most `MAX_STRIGAR_ROW_BRICKS` (100,000) bricks;
   a longer row is rejected with `StrigarIssue::TooManyBricks`;
 - all rows of a plot may expand to at most `MAX_STRIGAR_PLOT_BRICKS`
-  (20,000,000) bricks together. Rows are counted in order, and a row that
+  (500,000) bricks together. Rows are counted in order, and a row that
   would pass the total is rejected with `StrigarIssue::PlotTooLarge`.
 
 Only runs whose letter is in the row's motif map count, since only they are
-drawn. Both limits are well above real repeat tracts, and the check runs on the
-counts before any row is expanded.
+drawn. The check runs on the counts before any row is expanded. The row limit
+is well above real repeat tracts. The plot limit is set by what a brick costs
+to draw: each one is a scene element (two in black-and-white mode, and a third
+with `with_values`), about 400 bytes to 1.2 KB of memory while rendering, so a
+plot at the limit uses roughly 200 to 600 MB. Plain sequences and flanks are
+not counted against these limits, since they are one brick per input
+character.
+
+Two more limits bound the work a row can cause without drawing many bricks:
+
+- a k-mer in a row's motif map may be at most `MAX_STRIGAR_KMER_LEN`
+  (10,000) characters; a row with a longer one is rejected with
+  `StrigarIssue::KmerTooLong`;
+- a row may have at most `MAX_STRIGAR_ROW_RUNS` (100,000) runs, counting
+  runs with a count of 0, which draw nothing; a row with more is rejected with
+  `StrigarIssue::TooManyRuns`.
+
+Each distinct k-mer is put in its canonical rotation once per plot, in time
+linear in its length.
 
 ### Aligning reads by genomic position
 

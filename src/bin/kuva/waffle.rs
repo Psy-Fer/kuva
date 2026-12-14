@@ -26,11 +26,12 @@ pub struct WaffleArgs {
     #[arg(long)]
     pub color_col: Option<ColSpec>,
 
-    /// Number of rows in the waffle grid.
+    /// Number of rows in the waffle grid (default: 10). Rows times columns may
+    /// be at most 1,000,000.
     #[arg(long)]
     pub rows: Option<u32>,
 
-    /// Number of columns in the waffle grid.
+    /// Number of columns in the waffle grid (default: 10).
     #[arg(long)]
     pub cols: Option<u32>,
 
@@ -62,6 +63,14 @@ pub struct WaffleArgs {
 }
 
 pub fn run(args: WaffleArgs) -> Result<(), String> {
+    use kuva::plot::waffle::MAX_WAFFLE_CELLS;
+    let rows = args.rows.unwrap_or(10).max(1) as u64;
+    let cols = args.cols.unwrap_or(10).max(1) as u64;
+    if rows * cols > MAX_WAFFLE_CELLS as u64 {
+        return Err(format!(
+            "a waffle grid of {rows} x {cols} cells is over the {MAX_WAFFLE_CELLS} cell limit"
+        ));
+    }
     let mut proj: Vec<ColSpec> = vec![
         args.label_col.clone().unwrap_or(ColSpec::Index(0)),
         args.value_col.clone().unwrap_or(ColSpec::Index(1)),

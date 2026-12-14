@@ -30,8 +30,16 @@ pub struct QuiverArrow {
 }
 
 impl QuiverArrow {
+    /// Euclidean length of the `(u, v)` vector, saturating at `f64::MAX`.
     pub fn magnitude(&self) -> f64 {
-        (self.u * self.u + self.v * self.v).sqrt()
+        let m = (self.u * self.u + self.v * self.v).sqrt();
+        if m.is_finite() {
+            m
+        } else {
+            // The squares overflowed: recompute without overflow and saturate,
+            // so colour normalisation never sees `inf / inf`.
+            self.u.hypot(self.v).min(f64::MAX)
+        }
     }
 }
 
@@ -352,44 +360,7 @@ impl QuiverPlot {
     /// `R`-wide span is approximated as `R / √n`. This prevents arrows from
     /// overlapping each other in dense fields.
     pub(crate) fn effective_scale(&self) -> f64 {
-        if let Some(s) = self.scale {
-            return s;
-        }
-        let n = self.arrows.len();
-        if n < 2 {
-            return 1.0;
-        }
-        let mut x_min = f64::INFINITY;
-        let mut x_max = f64::NEG_INFINITY;
-        let mut y_min = f64::INFINITY;
-        let mut y_max = f64::NEG_INFINITY;
-        let mut max_mag = 0.0_f64;
-        for a in &self.arrows {
-            x_min = x_min.min(a.x);
-            x_max = x_max.max(a.x);
-            y_min = y_min.min(a.y);
-            y_max = y_max.max(a.y);
-            max_mag = max_mag.max(a.magnitude());
-        }
-        let x_span = x_max - x_min;
-        let y_span = y_max - y_min;
-        // Pick the smaller non-zero span (or the non-zero one when arrows are
-        // collinear on one axis).
-        let span = match (x_span > 0.0, y_span > 0.0) {
-            (true, true) => x_span.min(y_span),
-            (true, false) => x_span,
-            (false, true) => y_span,
-            (false, false) => 0.0,
-        };
-        if max_mag > 0.0 && span.is_finite() && span > 0.0 {
-            // Grid-cell heuristic: for an n-arrow field on a span R, the
-            // typical nearest-neighbor distance is ~R/√n. Target the longest
-            // arrow to be `fraction` of that.
-            let cell = span / (n as f64).sqrt();
-            self.auto_scale_fraction * cell / max_mag
-        } else {
-            1.0
-        }
+        self.effective_scale_and_data_extent().0
     }
 
     /// Compute effective scale **and** the data-coordinate origin extent in one
@@ -419,8 +390,10 @@ impl QuiverPlot {
             if n < 2 {
                 1.0
             } else {
-                let x_span = x_max - x_min;
-                let y_span = y_max - y_min;
+                // Half spans doubled and capped, so anchors near ±f64::MAX
+                // don't overflow the span to inf.
+                let x_span = ((x_max * 0.5 - x_min * 0.5) * 2.0).min(f64::MAX);
+                let y_span = ((y_max * 0.5 - y_min * 0.5) * 2.0).min(f64::MAX);
                 let span = match (x_span > 0.0, y_span > 0.0) {
                     (true, true) => x_span.min(y_span),
                     (true, false) => x_span,
@@ -429,7 +402,9 @@ impl QuiverPlot {
                 };
                 if max_mag > 0.0 && span.is_finite() && span > 0.0 {
                     let cell = span / (n as f64).sqrt();
-                    self.auto_scale_fraction * cell / max_mag
+                    // Finite even for an absurd fraction over a tiny vector: an
+                    // infinite scale would make a zero component `0 * inf = NaN`.
+                    (self.auto_scale_fraction * cell / max_mag).min(f64::MAX)
                 } else {
                     1.0
                 }
@@ -628,15 +603,19 @@ impl QuiverPlot {
         arrow: &QuiverArrow,
         scale: f64,
     ) -> ((f64, f64), (f64, f64)) {
-        let du = arrow.u * scale;
-        let dv = arrow.v * scale;
+        // Saturate at ±f64::MAX: finite inputs near the end of the range can
+        // overflow here, and an infinite endpoint puts inf or NaN into the
+        // axis range and the arrow coordinates.
+        let sat = |v: f64| v.clamp(-f64::MAX, f64::MAX);
+        let du = sat(arrow.u * scale);
+        let dv = sat(arrow.v * scale);
         let (sx, sy) = match self.pivot {
             QuiverPivot::Tail => (0.0, 0.0),
             QuiverPivot::Middle => (-du * 0.5, -dv * 0.5),
             QuiverPivot::Tip => (-du, -dv),
         };
-        let tail = (arrow.x + sx, arrow.y + sy);
-        let tip = (tail.0 + du, tail.1 + dv);
+        let tail = (sat(arrow.x + sx), sat(arrow.y + sy));
+        let tip = (sat(tail.0 + du), sat(tail.1 + dv));
         (tail, tip)
     }
 

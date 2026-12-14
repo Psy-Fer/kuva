@@ -1692,6 +1692,21 @@ fn test_surface3d_svg() {
     assert!(stdout.starts_with("<svg"), "output should start with <svg");
 }
 
+/// A NaN or infinite x or y would add a grid column or row of its own per row
+/// (NaN never dedups) and put its z in the first column. `col_f64` refuses
+/// non-finite values, so the CLI stops with an error instead.
+#[test]
+fn test_surface3d_refuses_non_finite_coordinates() {
+    let args = ["surface3d", "--x", "x", "--y", "y", "--z", "z"];
+    for bad in ["NaN\t0", "0\tinf", "-inf\t1"] {
+        let input = format!("x\ty\tz\n0\t0\t1\n1\t1\t2\n{bad}\t9\n");
+        let (stdout, stderr, code) = run_with_stdin(&args, &input);
+        assert_ne!(code, 0, "{bad}: should fail");
+        assert!(stdout.is_empty(), "{bad}: no SVG expected");
+        assert!(stderr.contains("is not finite"), "{bad}: stderr: {stderr}");
+    }
+}
+
 #[test]
 fn test_surface3d_has_paths() {
     let (stdout, stderr, code) = run_with_file(&[

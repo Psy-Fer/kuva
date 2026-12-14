@@ -658,27 +658,116 @@ mod typst_tier {
         pub baseline_offset_px: f64,
     }
 
+    /// Most entries each math cache keeps. Past this, or past its byte
+    /// budget, the oldest entries are dropped.
+    pub const MAX_MATH_CACHE_ENTRIES: usize = 4096;
+    /// Bytes of SVG markup and keys the SVG math cache keeps.
+    pub const MAX_MATH_SVG_CACHE_BYTES: usize = 16 << 20;
+    /// Bytes of RGBA pixels and keys the PNG math cache keeps. One label's
+    /// image can be up to 64 MiB ([`MAX_MATH_PIXMAP_PIXELS`]), so a single
+    /// large label can fill it.
+    pub const MAX_MATH_PIXMAP_CACHE_BYTES: usize = 64 << 20;
+    /// Distinct refused or failing labels remembered so each warns once.
+    /// When the set is full it is emptied, and those labels can warn again.
+    pub const MAX_WARNED_LABELS: usize = 4096;
+
+    /// A memo with a cap on entries and on bytes. When either is passed the
+    /// oldest entries are dropped first, in insertion order. An entry larger
+    /// than the whole byte budget is not stored.
+    struct Memo<K, V> {
+        map: std::collections::HashMap<K, (V, usize)>,
+        order: std::collections::VecDeque<K>,
+        bytes: usize,
+        max_entries: usize,
+        max_bytes: usize,
+    }
+
+    impl<K: std::hash::Hash + Eq + Clone, V: Clone> Memo<K, V> {
+        fn new(max_entries: usize, max_bytes: usize) -> Self {
+            Memo {
+                map: std::collections::HashMap::new(),
+                order: std::collections::VecDeque::new(),
+                bytes: 0,
+                max_entries,
+                max_bytes,
+            }
+        }
+
+        fn get(&self, key: &K) -> Option<V> {
+            self.map.get(key).map(|(v, _)| v.clone())
+        }
+
+        fn insert(&mut self, key: K, value: V, bytes: usize) {
+            if bytes > self.max_bytes || self.map.contains_key(&key) {
+                return;
+            }
+            while self.map.len() >= self.max_entries || self.bytes + bytes > self.max_bytes {
+                let Some(old) = self.order.pop_front() else {
+                    break;
+                };
+                if let Some((_, b)) = self.map.remove(&old) {
+                    self.bytes -= b;
+                }
+            }
+            self.order.push_back(key.clone());
+            self.map.insert(key, (value, bytes));
+            self.bytes += bytes;
+        }
+    }
+
+    type SvgKey = (String, u64, Option<String>);
+    type PixmapKey = (String, u64, Option<String>, u32);
+
+    fn svg_cache() -> &'static Mutex<Memo<SvgKey, Option<MathSvg>>> {
+        static CACHE: OnceLock<Mutex<Memo<SvgKey, Option<MathSvg>>>> = OnceLock::new();
+        CACHE
+            .get_or_init(|| Mutex::new(Memo::new(MAX_MATH_CACHE_ENTRIES, MAX_MATH_SVG_CACHE_BYTES)))
+    }
+
+    fn pixmap_cache() -> &'static Mutex<Memo<PixmapKey, Option<MathPixmap>>> {
+        static CACHE: OnceLock<Mutex<Memo<PixmapKey, Option<MathPixmap>>>> = OnceLock::new();
+        CACHE.get_or_init(|| {
+            Mutex::new(Memo::new(
+                MAX_MATH_CACHE_ENTRIES,
+                MAX_MATH_PIXMAP_CACHE_BYTES,
+            ))
+        })
+    }
+
+    fn warned() -> &'static Mutex<std::collections::HashSet<u64>> {
+        static SEEN: OnceLock<Mutex<std::collections::HashSet<u64>>> = OnceLock::new();
+        SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+    }
+
+    /// Bytes a cache entry is counted as: the label, the colour, and the
+    /// value's own heap data, plus a fixed allowance for the rest.
+    fn entry_bytes(label: &str, color: &Option<String>, value_heap: usize) -> usize {
+        label.len() + color.as_ref().map_or(0, String::len) + value_heap + 128
+    }
+
     /// Render the whole label (text + `$...$`) to an SVG fragment. `None` on
     /// compile failure (caller falls back to the lookup tier + warns).
     ///
     /// Results are memoized per process: TextPlot body splicing needs each
     /// fragment twice (once for wrapping metrics, once for drawing), and
-    /// axis labels repeat across re-renders. The set of distinct
-    /// (label, size, color) keys in a process is small — one per unique
-    /// math label — so the map is unbounded by design.
+    /// axis labels repeat across re-renders. The memo is capped at
+    /// [`MAX_MATH_CACHE_ENTRIES`] entries and [`MAX_MATH_SVG_CACHE_BYTES`]
+    /// bytes, so a long-running program that draws many distinct labels
+    /// keeps a bounded amount. Labels refused by [`typst_math_allowed`] are
+    /// not stored at all.
     pub fn render_label_svg(label: &str, size_pt: f64, color: Option<&Color>) -> Option<MathSvg> {
-        type Key = (String, u64, Option<String>);
-        static CACHE: OnceLock<Mutex<std::collections::HashMap<Key, Option<MathSvg>>>> =
-            OnceLock::new();
-        let key: Key = (
+        if refused(label) {
+            return None;
+        }
+        let key: SvgKey = (
             label.to_string(),
             size_pt.to_bits(),
             color.map(|c| c.to_svg_string()),
         );
-        let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        let cache = svg_cache();
         if let Ok(map) = cache.lock() {
             if let Some(hit) = map.get(&key) {
-                return hit.clone();
+                return hit;
             }
         }
         let result = (|| {
@@ -693,7 +782,9 @@ mod typst_tier {
             })
         })();
         if let Ok(mut map) = cache.lock() {
-            map.insert(key, result.clone());
+            let heap = result.as_ref().map_or(0, |m| m.inner_svg.len());
+            let bytes = entry_bytes(label, &key.2, heap);
+            map.insert(key, result.clone(), bytes);
         }
         result
     }
@@ -705,34 +796,49 @@ mod typst_tier {
     /// The raster backend compiles a label once per `DrawText` primitive, so
     /// a label repeated across panels of a `Figure`, across the pages of a
     /// multi-page PDF, or simply twice in one scene would otherwise pay a
-    /// full Typst compile each time. Entries hold the decoded RGBA buffer, so
-    /// this map is heavier per entry than the SVG one; it stays bounded by
-    /// the number of distinct (label, size, color, scale) keys, which is one
-    /// per unique math label per output scale.
+    /// full Typst compile each time. Entries hold the decoded RGBA buffer,
+    /// so this memo has its own budget, [`MAX_MATH_PIXMAP_CACHE_BYTES`], as
+    /// well as [`MAX_MATH_CACHE_ENTRIES`].
     pub fn render_label_pixmap(
         label: &str,
         size_pt: f64,
         color: Option<&Color>,
         pixels_per_pt: f32,
     ) -> Option<MathPixmap> {
-        type Key = (String, u64, Option<String>, u32);
-        static CACHE: OnceLock<Mutex<std::collections::HashMap<Key, Option<MathPixmap>>>> =
-            OnceLock::new();
-        let key: Key = (
+        if refused(label) {
+            return None;
+        }
+        let key: PixmapKey = (
             label.to_string(),
             size_pt.to_bits(),
             color.map(|c| c.to_svg_string()),
             pixels_per_pt.to_bits(),
         );
-        let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        let cache = pixmap_cache();
         if let Ok(map) = cache.lock() {
             if let Some(hit) = map.get(&key) {
-                return hit.clone();
+                return hit;
             }
         }
         let result = (|| {
             let doc = compile(label, size_pt, color)?;
             let page = doc.pages.first()?;
+            // The em limits in `compile` grow with the font size, and the scale
+            // multiplies both sides again, so the pixmap gets its own limit.
+            let ppp = f64::from(pixels_per_pt);
+            let w_px = (page.frame.width().to_pt() * ppp).ceil();
+            let h_px = (page.frame.height().to_pt() * ppp).ceil();
+            let pixels = w_px * h_px;
+            if pixels.is_nan() || pixels > MAX_MATH_PIXMAP_PIXELS as f64 {
+                if warn_once(label) {
+                    eprintln!(
+                        "kuva: typeset math in label {label:?} would be a {w_px} x {h_px} pixel \
+                         image, more than the {MAX_MATH_PIXMAP_PIXELS} pixels allowed. \
+                         Falling back to plain Unicode."
+                    );
+                }
+                return None;
+            }
             let baseline_pt =
                 first_baseline_pt(&page.frame).unwrap_or_else(|| page.frame.height().to_pt());
             let pixmap = typst_render::render(page, pixels_per_pt);
@@ -744,10 +850,18 @@ mod typst_tier {
             })
         })();
         if let Ok(mut map) = cache.lock() {
-            map.insert(key, result.clone());
+            let heap = result.as_ref().map_or(0, |m| m.rgba.len());
+            let bytes = entry_bytes(label, &key.2, heap);
+            map.insert(key, result.clone(), bytes);
         }
         result
     }
+
+    /// Most pixels one math label's PNG image may have (2^24, a 64 MiB RGBA
+    /// buffer): for example 8,192 x 2,048. A title at 18 pt at scale 2 is a
+    /// few hundred pixels tall; past this the label is drawn as plain
+    /// Unicode text instead.
+    pub const MAX_MATH_PIXMAP_PIXELS: u64 = 1 << 24;
 
     /// Largest fragment accepted, in em of the label's font size. A label
     /// passing [`typst_math_allowed`] stays far inside this; it is a backstop
@@ -755,20 +869,62 @@ mod typst_tier {
     const MAX_FRAGMENT_WIDTH_EM: f64 = 400.0;
     const MAX_FRAGMENT_HEIGHT_EM: f64 = 40.0;
 
-    fn compile(label: &str, size_pt: f64, color: Option<&Color>) -> Option<PagedDocument> {
-        if !typst_math_allowed(label) {
-            if warn_once(label) {
-                eprintln!(
-                    "kuva: not typesetting math in label {label:?}: labels may not use \
-                     Typst code (`#`), `std`, named arguments or comments, or be longer \
-                     than {MAX_TYPST_LABEL_BYTES} bytes. Falling back to plain Unicode."
-                );
+    /// Stack size for the thread a label is compiled on. Typst recurses once per
+    /// nesting level, and [`typst_math_allowed`] admits at most
+    /// [`MAX_TYPST_MATH_GROUPS`] levels, which fits in 2 MB; this leaves room to
+    /// spare.
+    const COMPILE_STACK_BYTES: usize = 16 << 20;
+
+    /// Compile a Typst source on a thread with a [`COMPILE_STACK_BYTES`] stack,
+    /// so the nesting a label may have is safe whatever the caller's stack size
+    /// (1 MB on the Windows main thread, less in some embedders). Where threads
+    /// can't be spawned (wasm32 without threads) it compiles on the caller's
+    /// thread instead.
+    fn compile_on_own_stack(source: String) -> typst::diag::SourceResult<PagedDocument> {
+        let run = |source: String| {
+            let world = KuvaWorld::new(source);
+            let Warned { output, .. } = typst::compile::<PagedDocument>(&world);
+            output
+        };
+        std::thread::scope(|scope| {
+            let spawned = std::thread::Builder::new()
+                .name("kuva-typst-math".into())
+                .stack_size(COMPILE_STACK_BYTES)
+                .spawn_scoped(scope, {
+                    let source = source.clone();
+                    move || run(source)
+                });
+            match spawned {
+                // A panic inside Typst is passed on as it would be inline.
+                Ok(handle) => handle
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                Err(_) => run(source),
             }
-            return None;
+        })
+    }
+
+    /// Is the label refused by [`typst_math_allowed`]? Warns the first time.
+    /// Checked before a cache key is built, so refused labels are never
+    /// stored.
+    fn refused(label: &str) -> bool {
+        if typst_math_allowed(label) {
+            return false;
         }
-        let world = KuvaWorld::new(build_source(label, size_pt, color));
-        let Warned { output, .. } = typst::compile::<PagedDocument>(&world);
-        match output {
+        if warn_once(label) {
+            eprintln!(
+                "kuva: not typesetting math in label {label:?}: labels may not use \
+                 Typst code (`#`), `std`, named arguments or comments, or be longer \
+                 than {MAX_TYPST_LABEL_BYTES} bytes. Falling back to plain Unicode."
+            );
+        }
+        true
+    }
+
+    /// Compile a label that [`refused`] has already passed.
+    fn compile(label: &str, size_pt: f64, color: Option<&Color>) -> Option<PagedDocument> {
+        let source = build_source(label, size_pt, color);
+        match compile_on_own_stack(source) {
             Ok(doc) => {
                 let size = doc.pages.first()?.frame.size();
                 let em = size_pt.max(1.0);
@@ -851,17 +1007,8 @@ mod typst_tier {
     fn typst_fill(c: &Color) -> Option<String> {
         match c {
             Color::Rgb(..) => Some(format!(", fill: rgb(\"{}\")", c.to_svg_string())),
-            Color::Css(s) if is_hex_color(s) => Some(format!(", fill: rgb(\"{s}\")")),
+            Color::Css(s) if super::is_hex_color(s) => Some(format!(", fill: rgb(\"{s}\")")),
             _ => None,
-        }
-    }
-
-    fn is_hex_color(s: &str) -> bool {
-        match s.strip_prefix('#') {
-            Some(hex) => {
-                matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
-            }
-            None => false,
         }
     }
 
@@ -880,14 +1027,23 @@ mod typst_tier {
         full[open_end..close].replace("xlink:href", "href")
     }
 
-    /// Returns `true` the first time a given expression is seen, so each
-    /// distinct failing label warns at most once per process (not globally
-    /// once). The set is small in practice — one entry per unique bad label.
-    fn warn_once(key: &str) -> bool {
-        static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
-        let seen = SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    /// Returns `true` the first time a given label is seen, so each distinct
+    /// failing label warns once. Only a 64-bit hash of the label is kept, and
+    /// at most [`MAX_WARNED_LABELS`] of them: when the set is full it is
+    /// emptied, so a label seen before can warn again. A hash collision
+    /// means a label doesn't warn.
+    fn warn_once(label: &str) -> bool {
+        use std::hash::{Hash, Hasher};
+        let seen = warned();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        label.hash(&mut h);
         match seen.lock() {
-            Ok(mut set) => set.insert(key.to_string()),
+            Ok(mut set) => {
+                if set.len() >= MAX_WARNED_LABELS {
+                    set.clear();
+                }
+                set.insert(h.finish())
+            }
             Err(_) => true,
         }
     }
@@ -1000,6 +1156,173 @@ mod typst_tier {
             }
         }
 
+        /// With the old whole-word check this label passed the gate, and Typst
+        /// ran `std.eval` (with `1/0` as the argument it reported "cannot divide
+        /// by zero"). Now it is refused before Typst sees it.
+        /// Finding 01P2QY7N: U+0600 joins the quote after it into one text
+        /// token for Typst, so the byte check skipped ` std.panic(1) ` as a
+        /// string while Typst evaluated it ("panicked with: [1]"). Before the
+        /// closing `$` it kept Typst in math past the region's end.
+        #[test]
+        fn prepend_characters_cannot_hide_code_from_the_gate() {
+            for label in [
+                "$\u{600}\"x + std.panic(1) \u{600}\"$",
+                "$x\u{600}$ + std.panic(1) $y$",
+            ] {
+                assert!(!typst_math_allowed(label), "{label:?}");
+                assert!(render_label_svg(label, 12.0, None).is_none());
+                assert!(render_label_pixmap(label, 12.0, None, 1.0).is_none());
+            }
+        }
+
+        /// Labels built from pieces that matter to Typst, with Prepend
+        /// characters and combining marks mixed in. Every label the gate
+        /// accepts is parsed with Typst's own parser, as `build_source`
+        /// writes it: it must have one equation per math region, and no code,
+        /// named argument or `std` anywhere.
+        #[test]
+        fn accepted_labels_parse_as_kuva_splits_them() {
+            use typst::syntax::{parse, SyntaxKind};
+            const PIECES: &[&str] = &[
+                "$",
+                "\"",
+                "#",
+                "\\",
+                "\u{600}",
+                "\u{6dd}",
+                "\u{110bd}",
+                "\u{301}",
+                "std",
+                ".",
+                "(",
+                ")",
+                ":",
+                "x",
+                " ",
+                "a",
+                "/",
+                "*",
+                "_",
+                "^",
+                "\r\n",
+                "eval",
+                "panic(1)",
+                "α",
+                "\\$",
+                "//",
+                "[",
+                "]",
+            ];
+            let mut seed = 0x2545_f491_4f6c_dd1du64;
+            let mut rnd = |m: usize| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % m as u64) as usize
+            };
+            let mut accepted = 0;
+            for _ in 0..20_000 {
+                let label: String = (0..1 + rnd(12))
+                    .map(|_| PIECES[rnd(PIECES.len())])
+                    .collect();
+                if !typst_math_allowed(&label) {
+                    continue;
+                }
+                accepted += 1;
+                let src = build_source(&label, 12.0, None);
+                let markup = src.lines().skip(2).collect::<Vec<_>>().join("\n");
+                let regions = split_segments(&label)
+                    .iter()
+                    .filter(|s| matches!(s, Segment::Math(_)))
+                    .count();
+                let root = parse(&markup);
+                let mut equations = 0;
+                let mut stack = vec![&root];
+                while let Some(node) = stack.pop() {
+                    match node.kind() {
+                        SyntaxKind::Equation => equations += 1,
+                        SyntaxKind::Hash | SyntaxKind::Named => {
+                            panic!("{label:?} gave {:?} in {markup:?}", node.kind())
+                        }
+                        SyntaxKind::Ident | SyntaxKind::MathIdent => {
+                            assert_ne!(node.text(), "std", "{label:?} in {markup:?}")
+                        }
+                        _ => {}
+                    }
+                    stack.extend(node.children());
+                }
+                assert_eq!(equations, regions, "{label:?} as {markup:?}");
+            }
+            // Enough of them pass for the check to mean something.
+            assert!(accepted > 1_000, "{accepted}");
+        }
+
+        #[test]
+        fn std_after_a_format_character_is_not_evaluated() {
+            let label = "$\u{600}astd.eval(\"1\")$";
+            assert!(!typst_math_allowed(label));
+            assert!(render_label_svg(label, 12.0, None).is_none());
+            assert!(render_label_pixmap(label, 12.0, None, 1.0).is_none());
+        }
+
+        /// Finding 018DfPsd: the em limits grow with the font size, so a big
+        /// enough size gave a pixmap of gigabytes. `$x$` at 2,000 pt is
+        /// 2,344 x 2,566 px (measured, margin included), so at 4,000 pt it is
+        /// about 24 million pixels, over the 2^24 limit; old code allocated
+        /// about 100 MB for it, so the test stays cheap.
+        #[test]
+        fn math_pixmaps_over_the_pixel_limit_are_refused() {
+            let big = render_label_pixmap("$x$", 4000.0, None, 1.0);
+            assert!(big.is_none());
+            let ok = render_label_pixmap("$x$", 2000.0, None, 1.0).expect("under the limit");
+            let px = u64::from(ok.width_px) * u64::from(ok.height_px);
+            assert!(px > MAX_MATH_PIXMAP_PIXELS / 8, "{px}");
+            // The SVG fragment has no pixel buffer and is still typeset.
+            assert!(render_label_svg("$x$", 4000.0, None).is_some());
+        }
+
+        /// Finding 01YSrmKk: a `//` at the end of a text segment commented out
+        /// the next `$` up to a newline inside the math region, so Typst read
+        /// the following text segment (`std.panic(1)` here) as math, outside
+        /// the checks `typst_math_allowed` makes. The source failed to compile
+        /// (the call ran, or the shifted `$` left an equation open) and the
+        /// label fell back to plain text. With `/` escaped the slashes are
+        /// literal text and the label typesets.
+        #[test]
+        fn comment_openers_in_text_stay_text() {
+            let label = "a //$x\u{2028}y$ std.panic(1) $z$ /* b //";
+            assert!(typst_math_allowed(label));
+            let src = build_source(label, 12.0, None);
+            let markup = src.lines().skip(2).collect::<Vec<_>>().join("\n");
+            assert!(
+                !markup.replace("\\/", "").contains('/'),
+                "unescaped slash in {markup:?}"
+            );
+            assert!(compile(label, 12.0, None).is_some());
+        }
+
+        /// Finding 01BnZ5dx: the compile runs on a stack of its own, so a
+        /// label at the nesting limit typesets from a caller with a small
+        /// stack. 64 nested `x/` chains need more than this thread's 256 KB
+        /// when Typst compiles inline (in a debug build). Turning the compiled
+        /// fragment into SVG or pixels fits in it.
+        #[test]
+        fn labels_at_the_nesting_limit_compile_on_a_small_stack() {
+            let label = format!("${}x$", "x/".repeat(MAX_TYPST_MATH_GROUPS));
+            assert!(typst_math_allowed(&label));
+            let ok = std::thread::Builder::new()
+                .stack_size(256 << 10)
+                .spawn(move || {
+                    // A size no other test uses, so neither cache has the label.
+                    render_label_svg(&label, 12.25, None).is_some()
+                        && render_label_pixmap(&label, 12.25, None, 1.0).is_some()
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            assert!(ok);
+        }
+
         #[test]
         fn hostile_colours_still_render_with_the_default_fill() {
             for bad in HOSTILE {
@@ -1009,10 +1332,115 @@ mod typst_tier {
             }
         }
     }
+
+    /// Finding 01FuLd6v: the math caches and the warned-label set stay within
+    /// fixed budgets however many distinct labels a process draws, and
+    /// refused labels are not stored.
+    #[cfg(test)]
+    mod cache_tests {
+        use super::*;
+
+        #[test]
+        fn the_memo_drops_its_oldest_entries_past_the_entry_cap() {
+            let mut m = Memo::new(3, 1000);
+            for i in 0..5 {
+                m.insert(i, i * 10, 1);
+            }
+            assert_eq!(m.map.len(), 3);
+            assert_eq!(m.get(&0), None);
+            assert_eq!(m.get(&1), None);
+            assert_eq!(m.get(&2), Some(20));
+            assert_eq!(m.get(&4), Some(40));
+            assert_eq!(m.bytes, 3);
+        }
+
+        #[test]
+        fn the_memo_drops_its_oldest_entries_past_the_byte_cap() {
+            let mut m = Memo::new(100, 10);
+            m.insert("a", 1, 4);
+            m.insert("b", 2, 4);
+            m.insert("c", 3, 4);
+            assert_eq!(m.get(&"a"), None);
+            assert_eq!(m.get(&"b"), Some(2));
+            assert_eq!(m.get(&"c"), Some(3));
+            assert_eq!(m.bytes, 8);
+            // Larger than the whole budget: not stored, nothing dropped.
+            m.insert("d", 4, 11);
+            assert_eq!(m.get(&"d"), None);
+            assert_eq!(m.bytes, 8);
+            // Repeating a key keeps the first value and the byte count.
+            m.insert("c", 9, 4);
+            assert_eq!(m.get(&"c"), Some(3));
+            assert_eq!(m.bytes, 8);
+            assert_eq!(m.order.len(), m.map.len());
+        }
+
+        #[test]
+        fn refused_labels_are_not_cached() {
+            let long = format!("${}$", "x".repeat(4 * MAX_TYPST_LABEL_BYTES));
+            for label in [long.as_str(), "$#panic()$ refused-label-cache-test"] {
+                assert!(!typst_math_allowed(label));
+                assert!(render_label_svg(label, 12.0, None).is_none());
+                assert!(render_label_pixmap(label, 12.0, None, 1.0).is_none());
+                let svg = svg_cache().lock().unwrap();
+                assert!(svg.map.keys().all(|k| k.0 != label));
+                drop(svg);
+                let png = pixmap_cache().lock().unwrap();
+                assert!(png.map.keys().all(|k| k.0 != label));
+            }
+        }
+
+        /// Draws more distinct labels than the entry cap, and checks both
+        /// caches stay within their caps, along with the newest label.
+        #[test]
+        fn many_distinct_labels_stay_within_the_cache_budgets() {
+            let n = MAX_MATH_CACHE_ENTRIES + 50;
+            for i in 0..n {
+                // A size no other test uses, so these keys are this test's own.
+                let label = format!("${i}$ cache-budget-test");
+                assert!(render_label_svg(&label, 12.75, None).is_some());
+            }
+            let svg = svg_cache().lock().unwrap();
+            assert!(svg.map.len() <= MAX_MATH_CACHE_ENTRIES);
+            assert!(svg.bytes <= MAX_MATH_SVG_CACHE_BYTES);
+            assert_eq!(svg.order.len(), svg.map.len());
+            let newest = (
+                format!("${}$ cache-budget-test", n - 1),
+                12.75f64.to_bits(),
+                None,
+            );
+            let oldest = (
+                "$0$ cache-budget-test".to_string(),
+                12.75f64.to_bits(),
+                None,
+            );
+            assert!(svg.map.contains_key(&newest));
+            assert!(!svg.map.contains_key(&oldest));
+            drop(svg);
+            let png = pixmap_cache().lock().unwrap();
+            assert!(png.map.len() <= MAX_MATH_CACHE_ENTRIES);
+            assert!(png.bytes <= MAX_MATH_PIXMAP_CACHE_BYTES);
+        }
+
+        #[test]
+        fn the_warned_set_keeps_hashes_and_stays_within_its_cap() {
+            let first = format!("warn-cap-test {}", "y".repeat(100_000));
+            assert!(warn_once(&first));
+            assert!(!warn_once(&first));
+            for i in 0..MAX_WARNED_LABELS + 10 {
+                warn_once(&format!("warn-cap-test {i}"));
+                assert!(warned().lock().unwrap().len() <= MAX_WARNED_LABELS);
+            }
+        }
+    }
 }
 
 #[cfg(feature = "typst-math")]
-pub use typst_tier::{render_label_pixmap, render_label_svg, MathPixmap, MathSvg};
+pub use typst_tier::{
+    render_label_pixmap, render_label_svg, MathPixmap, MathSvg, MAX_MATH_CACHE_ENTRIES,
+    MAX_MATH_PIXMAP_CACHE_BYTES, MAX_MATH_PIXMAP_PIXELS, MAX_MATH_SVG_CACHE_BYTES,
+    MAX_WARNED_LABELS,
+};
 
 /// Margin baked into every typeset fragment, in em (× the label's font
 /// size). Needed so `height: auto` pages don't clip descenders and italic
@@ -1140,11 +1568,15 @@ fn typst_math_range(src: &MathSrc, range: Range<usize>, depth: usize, out: &mut 
 #[cfg(any(feature = "typst-math", feature = "typst"))]
 pub(crate) const MAX_TYPST_LABEL_BYTES: usize = 1024;
 
-/// Most nesting structures one `$...$` region may contain once translated:
-/// opening brackets, `/`, `^`, `_` and the root signs `√∛∜`. Typst recurses
-/// once per level of each, and a chain of a few hundred (`x/x/x/...`) overflows
-/// a 2 MB thread stack. Counting them all, rather than tracking depth, needs no
-/// knowledge of how Typst pairs mismatched delimiters such as `[0, 1)`.
+/// Most nesting structures one `$...$` region may contain once translated.
+/// Typst recurses once per level of an opening bracket, `/`, `^`, `_`, a root
+/// sign, a postfix `!` and a `.` in a field chain (`a.b.c`), and a chain of a
+/// few hundred (`x/x/x/...`) overflows a 2 MB thread stack. Typst treats every
+/// character of Unicode math class Opening as a bracket (`⟨`, `⌈` and many
+/// more), so every non-ASCII character counts as one, as do `(`, `[`, `{`,
+/// `/`, `^`, `_`, `!` and `.`. Counting them all, rather than tracking depth,
+/// needs no knowledge of how Typst pairs mismatched delimiters such as
+/// `[0, 1)`, and a character the check doesn't know still costs a level.
 #[cfg(any(feature = "typst-math", feature = "typst"))]
 const MAX_TYPST_MATH_GROUPS: usize = 64;
 
@@ -1159,30 +1591,101 @@ const MAX_TYPST_MATH_GROUPS: usize = 64;
 /// - `#`, `$` or `\` (code mode, closing the equation early, escapes; the
 ///   translation never produces `\` itself),
 /// - a comment (`//` or `/*`), which could hide the rest from this check,
-/// - the identifier `std`,
+/// - `std`, even inside a longer word,
 /// - a `:` after any `(` (a named argument needs a call's parentheses; the
 ///   check doesn't try to pair brackets, so it can't be fooled by them),
-/// - more than [`MAX_TYPST_MATH_GROUPS`] brackets, fractions, scripts and roots,
+/// - more than [`MAX_TYPST_MATH_GROUPS`] nesting structures (brackets,
+///   fractions, scripts, roots, `!`, `.` and non-ASCII characters),
 ///
 /// or the label is longer than [`MAX_TYPST_LABEL_BYTES`]. Strings (`"..."`)
-/// are inert text in math and are skipped. A refused label is shown through
-/// the lookup tier instead, like one that fails to compile.
+/// are inert text in math and are skipped.
+///
+/// These checks read bytes, but Typst's math lexer keeps a grapheme cluster
+/// together as text, so a character that joins the one after it (Unicode
+/// Prepend class, such as U+0600) would hide a following `"` or the closing
+/// `$` from Typst while this check still saw it. So a region is also refused
+/// when any ASCII character in it, or its closing `$`, is not the first
+/// character of its grapheme cluster ([`ascii_starts_every_cluster`]). With
+/// the `typst-math` feature, a region that passes is then parsed with Typst's
+/// own parser and refused if it is not one well-formed equation or contains
+/// code (`#`), a named argument or the identifier `std`
+/// ([`typst_parse_allowed`]).
+///
+/// A refused label is shown through the lookup tier instead, like one that
+/// fails to compile.
 #[cfg(any(feature = "typst-math", feature = "typst"))]
 pub(crate) fn typst_math_allowed(label: &str) -> bool {
     label.len() <= MAX_TYPST_LABEL_BYTES
         && split_segments(label).iter().all(|seg| match seg {
             Segment::Text(_) => true,
-            Segment::Math(body) => typst_math_body_allowed(&to_typst_math(body)),
+            Segment::Math(body) => {
+                let src = to_typst_math(body);
+                // The byte scan first: it bounds the nesting, so the parser
+                // below can't recurse deeply.
+                typst_math_body_allowed(&src)
+                    && ascii_starts_every_cluster(&src)
+                    && typst_parse_allowed(&src)
+            }
         })
+}
+
+/// Is every ASCII character of `src`, and of the `$` that closes it, the first
+/// character of its grapheme cluster? Typst's math lexer reads an unknown
+/// character together with the rest of its cluster as one text token, so an
+/// ASCII character inside a cluster (after U+0600 and the other Prepend
+/// characters, or the LF of a CRLF) has no syntax meaning to Typst, though
+/// the byte checks treat it as `"`, `$` and so on. Markup is lexed one
+/// character at a time, so the text segments around the math need no such
+/// check. Uses the `unicode-segmentation` version Typst's lexer uses.
+#[cfg(any(feature = "typst-math", feature = "typst"))]
+fn ascii_starts_every_cluster(src: &str) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut closed = String::with_capacity(src.len() + 1);
+    closed.push_str(src);
+    closed.push('$');
+    closed
+        .graphemes(true)
+        .all(|g| g.chars().skip(1).all(|c| !c.is_ascii()))
+}
+
+/// Parse `$src$` with Typst's own parser and check that it is a single
+/// equation with no syntax errors and no code (`#`), named arguments or `std`
+/// identifier anywhere in it. This repeats what the byte checks enforce, as
+/// Typst itself reads the source, so a gap in those checks doesn't reach the
+/// compiler.
+#[cfg(feature = "typst-math")]
+fn typst_parse_allowed(src: &str) -> bool {
+    use typst::syntax::{parse, SyntaxKind};
+    let root = parse(&format!("${src}$"));
+    let mut top = root.children();
+    let (Some(eq), None) = (top.next(), top.next()) else {
+        return false;
+    };
+    if eq.kind() != SyntaxKind::Equation || root.erroneous() {
+        return false;
+    }
+    let mut stack = vec![eq];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            SyntaxKind::Hash | SyntaxKind::Named | SyntaxKind::Error => return false,
+            SyntaxKind::Ident | SyntaxKind::MathIdent if node.text() == "std" => return false,
+            _ => {}
+        }
+        stack.extend(node.children());
+    }
+    true
+}
+
+/// The `typst` backend alone has no Typst parser to ask; the byte and
+/// grapheme checks stand.
+#[cfg(all(feature = "typst", not(feature = "typst-math")))]
+fn typst_parse_allowed(_src: &str) -> bool {
+    true
 }
 
 #[cfg(any(feature = "typst-math", feature = "typst"))]
 fn typst_math_body_allowed(src: &str) -> bool {
     let b = src.as_bytes();
-    let is_letter = |i: Option<usize>| {
-        i.and_then(|i| b.get(i))
-            .is_some_and(u8::is_ascii_alphabetic)
-    };
     let mut seen_paren = false;
     let mut groups = 0usize;
     let mut i = 0;
@@ -1198,14 +1701,9 @@ fn typst_math_body_allowed(src: &str) -> bool {
             },
             b'#' | b'$' | b'\\' => return false,
             b'/' if matches!(b.get(i + 1), Some(b'/' | b'*')) => return false,
-            // `√` `∛` `∜` are U+221A..U+221C: E2 88 9A..9C in UTF-8.
-            c @ (b'(' | b'[' | b'{' | b'/' | b'^' | b'_' | 0xE2) => {
-                if c == 0xE2
-                    && !(b.get(i + 1) == Some(&0x88) && matches!(b.get(i + 2), Some(0x9A..=0x9C)))
-                {
-                    i += 1;
-                    continue;
-                }
+            // Any byte from 0xC0 up starts a non-ASCII character (the
+            // continuation bytes are 0x80..=0xBF), so each character counts once.
+            c @ (b'(' | b'[' | b'{' | b'/' | b'^' | b'_' | b'!' | b'.' | 0xC0..) => {
                 seen_paren |= c == b'(';
                 groups += 1;
                 if groups > MAX_TYPST_MATH_GROUPS {
@@ -1213,14 +1711,14 @@ fn typst_math_body_allowed(src: &str) -> bool {
                 }
             }
             b':' if seen_paren => return false,
-            // `std` as a whole identifier. Typst identifiers never split ASCII
-            // letters, so any other neighbour ends the identifier there too.
-            b's' if b[i..].starts_with(b"std")
-                && !is_letter(i.checked_sub(1))
-                && !is_letter(Some(i + 3)) =>
-            {
-                return false
-            }
+            // `std` anywhere outside a string. Checking only whole words isn't
+            // enough: Typst groups math text by grapheme cluster, so a format
+            // character such as U+0600 joins the letter after it into one
+            // cluster and an identifier can then start at the next letter
+            // (`\u{600}astd` reads as `\u{600}a` then `std`). A longer word
+            // containing `std` is an unknown variable to Typst anyway, so
+            // refusing it changes nothing that would have typeset.
+            b's' if b[i..].starts_with(b"std") => return false,
             _ => {}
         }
         i += 1;
@@ -1228,17 +1726,34 @@ fn typst_math_body_allowed(src: &str) -> bool {
     true
 }
 
+/// Is `s` a plain hex colour (`#` then 3, 4, 6 or 8 hex digits)? Only these are
+/// written into Typst code as `rgb("...")`, so a colour string can't close the
+/// string literal and add code of its own.
+#[cfg(any(feature = "typst-math", feature = "typst"))]
+pub(crate) fn is_hex_color(s: &str) -> bool {
+    match s.strip_prefix('#') {
+        Some(hex) => {
+            matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        }
+        None => false,
+    }
+}
+
 /// Escape Typst markup specials in literal label text so it renders verbatim.
 /// Shared by the `math` tier (whole-label source) and the `typst` markup
 /// backend. Covers the markup-significant characters: `#`, `$`, `*`, `_`,
-/// `` ` ``, `<`, `>`, `@`, `\`, `"`, and the content-block delimiters `[` `]`
-/// (a label like `signal [dB]` would otherwise lose its brackets).
+/// `` ` ``, `<`, `>`, `@`, `\`, `"`, the content-block delimiters `[` `]`
+/// (a label like `signal [dB]` would otherwise lose its brackets), and `/`.
+/// An unescaped `//` or `/*` starts a Typst comment, which would hide the rest
+/// of the line from Typst: a `$` there, so Typst and [`split_segments`] would
+/// disagree about which parts are math, or the closing brackets of the
+/// `content(...)` call the `typst` backend writes around the label.
 #[cfg(any(feature = "typst-math", feature = "typst"))]
 pub(crate) fn escape_typst_markup(s: &str, out: &mut String) {
     for c in s.chars() {
         if matches!(
             c,
-            '#' | '$' | '*' | '_' | '`' | '<' | '>' | '@' | '\\' | '"' | '[' | ']'
+            '#' | '$' | '*' | '_' | '`' | '<' | '>' | '@' | '\\' | '"' | '[' | ']' | '/'
         ) {
             out.push('\\');
         }
@@ -1494,7 +2009,6 @@ mod tests {
             "$f: X \\to Y$",
             "$x_\"max\"$",
             "$[0, 1)$",
-            "$\\mathrm{stdev}$ and $x_{stdout}$",
             "$\"a: (b // c) #d std\"$",
             "no math at all",
             "price \\$5",
@@ -1530,11 +2044,99 @@ mod tests {
         }
     }
 
+    /// Finding 01P2QY7N: a character that joins the next one into its
+    /// grapheme cluster hides an ASCII syntax character from Typst, so it is
+    /// refused before every one of them, in the middle of a region and before
+    /// its closing `$`. The Prepend characters here come from several blocks
+    /// (Arabic, Syriac, Malayalam, Kaithi).
+    #[cfg(any(feature = "typst-math", feature = "typst"))]
+    #[test]
+    fn typst_math_refuses_ascii_joined_to_the_character_before() {
+        let joiners = [
+            '\u{600}',
+            '\u{6dd}',
+            '\u{70f}',
+            '\u{890}',
+            '\u{8e2}',
+            '\u{d4e}',
+            '\u{110bd}',
+        ];
+        for p in joiners {
+            for special in "\"$\\#()[]{}:/_^.!,;&'*-<>=|~ax1".chars() {
+                let label = format!("$x {p}{special} y$");
+                assert!(!typst_math_allowed(&label), "should refuse {label:?}");
+            }
+            let label = format!("$x{p}$ + std.panic(1) $y$");
+            assert!(!typst_math_allowed(&label), "should refuse {label:?}");
+        }
+        // CR LF is one cluster too.
+        assert!(!typst_math_allowed("$x\r\ny$"));
+        // A Prepend character before a non-ASCII one, or in a text segment
+        // (markup is lexed one character at a time), hides nothing, and
+        // combining marks join the character before them. Before a space it
+        // is refused like any other ASCII character.
+        for label in [
+            "$x \u{600}α$",
+            "$\u{600}α + x$",
+            "$e\u{301} + α$",
+            "\u{600}# text $x$ \u{600}\"",
+            "$\"µm\"$ / $α + β$",
+        ] {
+            assert!(typst_math_allowed(label), "should allow {label:?}");
+        }
+    }
+
     #[cfg(any(feature = "typst-math", feature = "typst"))]
     #[test]
     fn typst_math_structure_cap_boundary() {
         assert!(typst_math_allowed(&format!("${}x$", "x/".repeat(64))));
         assert!(!typst_math_allowed(&format!("${}x$", "x/".repeat(65))));
+    }
+
+    /// Finding 01BnZ5dx: Typst nests on every opening bracket of any script,
+    /// on postfix `!` and on field chains, so each of these is limited like
+    /// `(`. Before, non-ASCII openers, `!` and `.` were not counted at all.
+    #[cfg(any(feature = "typst-math", feature = "typst"))]
+    #[test]
+    fn typst_math_cap_counts_unicode_openers_factorials_and_field_chains() {
+        let at = |n: usize| -> Vec<String> {
+            vec![
+                // Unclosed and closed non-ASCII openers.
+                format!("${}x$", "⟨".repeat(n)),
+                format!("${}x{}$", "⌈".repeat(n), ")".repeat(n)),
+                // Postfix factorials.
+                format!("$x{}$", "!".repeat(n)),
+                // A field chain: `a.a.a...` with n dots.
+                format!("$a{}$", ".a".repeat(n)),
+            ]
+        };
+        for label in at(MAX_TYPST_MATH_GROUPS) {
+            assert!(typst_math_allowed(&label), "should allow {label:?}");
+        }
+        for label in at(MAX_TYPST_MATH_GROUPS + 1) {
+            assert!(!typst_math_allowed(&label), "should refuse {label:?}");
+        }
+        // Every non-ASCII character counts, closers included, so matched
+        // non-ASCII pairs cost two each.
+        let half = MAX_TYPST_MATH_GROUPS / 2;
+        assert!(typst_math_allowed(&format!(
+            "${}x{}$",
+            "⟦".repeat(half),
+            "⟧".repeat(half)
+        )));
+        assert!(!typst_math_allowed(&format!(
+            "${}x{}$",
+            "⟦".repeat(half + 1),
+            "⟧".repeat(half)
+        )));
+    }
+
+    #[cfg(any(feature = "typst-math", feature = "typst"))]
+    #[test]
+    fn escape_typst_markup_escapes_comment_openers() {
+        let mut out = String::new();
+        escape_typst_markup("a//b /*c*/ d/e", &mut out);
+        assert_eq!(out, "a\\/\\/b \\/\\*c\\*\\/ d\\/e");
     }
 
     #[cfg(any(feature = "typst-math", feature = "typst"))]
@@ -1554,6 +2156,15 @@ mod tests {
             "$std.eval(\"1\")$",
             "$\\sigma_{std}$",
             "$2std$",
+            // A format character joins the `a` into its cluster, so Typst
+            // reads `std` as an identifier even though a letter precedes it.
+            "$\u{600}astd.eval(\"1\")$",
+            "$\u{6dd}bstd.eval(\"1\")$",
+            // Longer words don't typeset either (unknown variable), so they are
+            // refused with the rest.
+            "$\\mathrm{stdev}$",
+            "$x_{stdout}$",
+            "$xstd$",
             "$mat(gap: 100em, 1)$",
             "$f([ ) size: 1em)$",
             "$f(]] size: 1em)$",

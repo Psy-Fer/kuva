@@ -8,6 +8,7 @@ mod hostile;
 use kuva::backend::svg::SvgBackend;
 use kuva::plot::logo::{Alphabet, SequenceLogo};
 use kuva::plot::roc::compute_group;
+use kuva::plot::sankey::{SankeyAlluvium, SankeyNodeOrder, SankeyPlot};
 use kuva::plot::{BoxPlot, NetworkLayout, NetworkPlot, ScatterPlot, StripPlot, ViolinPlot};
 use kuva::plot::{Clustermap, GanttPlot, MosaicPlot, RocGroup, SurvivalPlot};
 use kuva::render::color::Color;
@@ -197,7 +198,8 @@ fn network_with_many_components() {
 fn wrapped_logo_with_many_positions_and_sequences() {
     // Every wrapped row cloned the whole logo, all sequences included, and
     // re-walked each sequence from its start to cut out the row's slice:
-    // 400 rows x 2,500 sequences x 20,000 positions here.
+    // 400 rows x 2,500 sequences x 20,000 positions here (200 rows are drawn
+    // since the row limit was added).
     let scene = hostile::bounded(64 << 20, || {
         // The matrix is built directly and the sequences attached through the
         // public field, so the test time goes on wrapping, not on counting
@@ -219,8 +221,13 @@ fn wrapped_logo_with_many_positions_and_sequences() {
         let layout = Layout::auto_from_plots(&plots);
         render_multiple(plots, layout)
     });
-    // 400 rows of 50 positions, stacked.
-    assert!(scene.height > 400.0 * 200.0, "height {}", scene.height);
+    // 400 rows of 50 positions would be needed; MAX_LOGO_ROWS (200) are
+    // stacked and the rest are left out with a warning.
+    assert!(scene.height > 200.0 * 200.0, "height {}", scene.height);
+    assert!(
+        scene.warnings.iter().any(|w| w.code == "logo.rows_capped"),
+        "no logo.rows_capped warning"
+    );
 }
 
 fn swarm_scene(plot: Plot) -> Scene {
@@ -382,4 +389,261 @@ fn a_few_repelled_labels_give_no_warning() {
     )];
     let layout = Layout::auto_from_plots(&plots);
     assert!(!repel_warned(&render_multiple(plots, layout)));
+}
+
+#[test]
+fn kamada_kawai_with_a_large_component() {
+    // Kamada-Kawai built an n x n distance table with a dense Dijkstra from
+    // every node, n^3 steps: 2,500 nodes meant about 1.6 x 10^10. A component
+    // over the limit now uses the force-directed layout.
+    let scene = hostile::bounded(64 << 20, || {
+        let mut net = NetworkPlot::new().with_layout(NetworkLayout::KamadaKawai);
+        for i in 1..2_500 {
+            net = net.with_edge(format!("n{}", i - 1), format!("n{i}"), 1.0);
+        }
+        // A small separate component still uses Kamada-Kawai.
+        net = net.with_edge("x", "y", 1.0).with_edge("y", "z", 1.0);
+        let plots = vec![Plot::Network(net)];
+        let layout = Layout::auto_from_plots(&plots);
+        render_multiple(plots, layout)
+    });
+    let w: Vec<_> = scene
+        .warnings
+        .iter()
+        .filter(|w| w.code == "network.layout_fallback")
+        .collect();
+    assert_eq!(w.len(), 1, "{:?}", scene.warnings);
+    assert!(w[0].message.contains("2500 nodes"), "{}", w[0].message);
+
+    // A single component takes a separate path.
+    let positions = hostile::bounded(64 << 20, || {
+        let mut net = NetworkPlot::new().with_layout(NetworkLayout::KamadaKawai);
+        for i in 1..2_500 {
+            net = net.with_edge(format!("n{}", i - 1), format!("n{i}"), 1.0);
+        }
+        net.compute_positions()
+    });
+    assert_eq!(positions.len(), 2_500);
+}
+
+fn sankey_scene(sankey: SankeyPlot) -> Scene {
+    let plots = vec![Plot::Sankey(sankey)];
+    let layout = Layout::auto_from_plots(&plots);
+    render_multiple(plots, layout)
+}
+
+fn warning_codes(scene: &Scene) -> Vec<&'static str> {
+    scene.warnings.iter().map(|w| w.code).collect()
+}
+
+#[test]
+fn sankey_crossing_reduction_with_many_nodes() {
+    // The ordering search built n x n distance tables and took time growing
+    // with n^3 (30,000 nodes: 7 GB per table and about 3 x 10^13 steps). Over
+    // the node limit, nodes keep input order and rendering warns.
+    for order in [
+        SankeyNodeOrder::CrossingReduction,
+        SankeyNodeOrder::Neighbornet,
+    ] {
+        let scene = hostile::bounded(64 << 20, move || {
+            let mut s = SankeyPlot::new().with_node_order(order);
+            for i in 0..15_000 {
+                s = s.with_link(format!("a{i}"), format!("b{i}"), 1.0);
+            }
+            sankey_scene(s)
+        });
+        assert_eq!(warning_codes(&scene), ["sankey.order_skipped"]);
+        assert!(scene.warnings[0].message.contains("30000 nodes"));
+
+        let scene = hostile::bounded(64 << 20, move || {
+            let mut s = SankeyPlot::new().with_node_order(order);
+            for i in 0..10_000 {
+                s = s.with_alluvium([format!("a{i}"), format!("b{i}"), format!("c{i}")], 1.0);
+            }
+            sankey_scene(s)
+        });
+        assert_eq!(warning_codes(&scene), ["sankey.order_skipped"]);
+    }
+}
+
+#[test]
+fn sankey_crossing_reduction_just_under_the_node_limit() {
+    // 495 nodes in 3 columns with 400,000 links. The barycentre sort walked
+    // every link in each comparison (about 10^10 steps here), and the 2-opt
+    // passes had no cap.
+    let scene = hostile::bounded(64 << 20, || {
+        let mut s = SankeyPlot::new().with_crossing_reduction();
+        for i in 0..2_000usize {
+            let (a, b, c) = (i % 165, (i * 7 + 3) % 165, (i * 13 + 1) % 165);
+            s = s
+                .with_link(format!("a{a}"), format!("b{b}"), 1.0 + (i % 5) as f64)
+                .with_link(format!("b{b}"), format!("c{c}"), 1.0 + (i % 3) as f64);
+        }
+        assert_eq!(s.nodes.len(), 495);
+        // Repeat the links directly; the builder merges nothing.
+        let base = s.links.clone();
+        while s.links.len() < 400_000 {
+            s.links.extend_from_slice(&base);
+        }
+        sankey_scene(s)
+    });
+    assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+}
+
+#[test]
+fn sankey_crossing_reduction_with_many_alluvia() {
+    // Every rotation of the node cycle scored every alluvium: 300 rotations x
+    // 300,000 cells here, about 100 s in a debug build. Now the rotations
+    // scored are limited by a work budget, and rendering warns.
+    let scene = hostile::bounded(64 << 20, || {
+        let mut s = SankeyPlot::new().with_crossing_reduction();
+        for i in 0..300usize {
+            s = s.with_alluvium(
+                [
+                    format!("a{}", i % 100),
+                    format!("b{}", (i * 7) % 100),
+                    format!("c{}", (i * 13) % 100),
+                ],
+                1.0,
+            );
+        }
+        // Repeat the alluvia directly; the builder merges nothing.
+        let base = s.alluvia.clone();
+        for k in 0..333 {
+            s.alluvia.extend(base.iter().map(|a| SankeyAlluvium {
+                nodes: a.nodes.clone(),
+                value: 1.0 + (k % 4) as f64,
+            }));
+        }
+        assert_eq!(s.nodes.len(), 300);
+        sankey_scene(s)
+    });
+    assert_eq!(warning_codes(&scene), ["sankey.order_partial"]);
+
+    // Over the cell limit (3 axes x 700,000 alluvia), ordering is skipped.
+    let scene = hostile::bounded(64 << 20, || {
+        let mut s = SankeyPlot::new()
+            .with_crossing_reduction()
+            .with_alluvium(["a", "b", "c"], 1.0);
+        let one = s.alluvia[0].clone();
+        s.alluvia = vec![one; 700_000];
+        sankey_scene(s)
+    });
+    assert_eq!(warning_codes(&scene), ["sankey.order_skipped"]);
+    assert!(scene.warnings[0]
+        .message
+        .contains("2100000 axis x alluvium cells"));
+}
+
+#[test]
+fn sankey_build_and_left_colouring_with_many_nodes() {
+    // The builders found each node and link by scanning every one so far, and
+    // left colouring tested column membership with Vec::contains and looped
+    // over every parent for every child: 30,000 distinct nodes per column is
+    // about 10^9 steps for each. Flow labels measured the source label once
+    // per link.
+    let scene = hostile::bounded(64 << 20, || {
+        let mut s = SankeyPlot::new().with_left_coloring().with_flow_labels();
+        for i in 0..30_000usize {
+            s = s
+                .with_link(format!("a{i}"), format!("b{i}"), 1.0 + (i % 5) as f64)
+                .with_link(format!("a{i}"), format!("b{}", (i + 1) % 30_000), 1.0);
+        }
+        assert_eq!(s.nodes.len(), 60_000);
+        sankey_scene(s)
+    });
+    assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+
+    let scene = hostile::bounded(64 << 20, || {
+        let mut s = SankeyPlot::new().with_left_coloring().with_flow_labels();
+        for i in 0..30_000usize {
+            s = s.with_alluvium(
+                [format!("a{i}"), format!("b{i}"), format!("c{}", i % 7)],
+                1.0,
+            );
+            // Repeats accumulate into the existing links.
+            s = s.with_alluvium(
+                [format!("a{i}"), format!("b{i}"), format!("c{}", i % 7)],
+                2.0,
+            );
+        }
+        assert_eq!(s.nodes.len(), 60_007);
+        assert_eq!(s.links.len(), 60_000);
+        assert!(s.links.iter().all(|l| l.value == 3.0));
+        sankey_scene(s)
+    });
+    assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+}
+
+#[test]
+fn sankey_left_colouring_on_a_long_chain() {
+    // Left colouring rescanned every link (or alluvium) for each display
+    // column, and a chain gives one column per node: 100,000 links is about
+    // 10^10 steps.
+    let scene = hostile::bounded(64 << 20, || {
+        let links: Vec<(String, String, f64)> = (0..100_000usize)
+            .map(|i| (format!("n{i}"), format!("n{}", i + 1), 1.0))
+            .collect();
+        sankey_scene(SankeyPlot::new().with_left_coloring().with_links(links))
+    });
+    assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+
+    // One alluvium through 30,000 axes and 30,000 alluvia through two.
+    let scene = hostile::bounded(64 << 20, || {
+        let mut s = SankeyPlot::new()
+            .with_left_coloring()
+            .with_alluvium((0..30_000usize).map(|i| format!("s{i}")), 1.0);
+        for i in 0..30_000usize {
+            s = s.with_alluvium(["s0".to_string(), format!("t{}", i % 50)], 1.0);
+        }
+        sankey_scene(s)
+    });
+    assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+}
+
+#[test]
+fn bump_with_one_long_series_and_many_short_ones() {
+    // Ranking from raw values built a series x longest-series grid, and the
+    // renderer looped over every time point for every series: 30,000 x 30,000
+    // here (about 14 GB for the raw grid).
+    use kuva::plot::bump::BumpPlot;
+    let n = 30_000usize;
+    for raw in [false, true] {
+        let svg = hostile::bounded(64 << 20, move || {
+            let mut bp = BumpPlot::new()
+                .with_show_series_labels(false)
+                .with_legend(false);
+            if raw {
+                bp = bp.with_raw_series("long", (0..n).map(|t| (t % 9) as f64));
+                for s in 0..n {
+                    bp = bp.with_raw_series(format!("s{s}"), [s as f64]);
+                }
+            } else {
+                bp = bp.with_series("long", (0..n).map(|t| (t % 9 + 1) as f64));
+                for s in 0..n {
+                    bp = bp.with_series(format!("s{s}"), [(s + 1) as f64]);
+                }
+            }
+            svg(Plot::Bump(bp))
+        });
+        assert!(svg.contains("<svg"), "raw {raw}");
+    }
+}
+
+#[test]
+fn bump_ranks_with_many_ties() {
+    // Each tied value summed the ranks of its whole tie group, so 100,000
+    // equal values at one time point took about 10^10 steps.
+    use kuva::plot::bump::BumpPlot;
+    let svg = hostile::bounded(64 << 20, || {
+        let mut bp = BumpPlot::new()
+            .with_show_series_labels(false)
+            .with_legend(false);
+        for s in 0..100_000 {
+            bp = bp.with_raw_series(format!("s{s}"), [1.0, s as f64]);
+        }
+        svg(Plot::Bump(bp))
+    });
+    // Every series shares rank 50,000.5 at the first time point.
+    assert!(svg.contains("<svg"));
 }

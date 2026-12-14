@@ -766,3 +766,94 @@ fn test_log_axis_margins_measure_explicit_ticks_and_custom_format() {
         base_x.margin_right
     );
 }
+
+/// The y2 margin is measured from the labels the y2 axis draws: log ticks on a
+/// log y2 axis, and the `y2_axis_min`/`y2_axis_max` limits when set.
+#[test]
+fn y2_margin_measures_log_ticks_and_axis_limits() {
+    use kuva::render::layout::TickFormat;
+    use std::sync::Arc;
+
+    let twin = || Layout::new((1.0, 10.0), (0.0, 10.0)).with_y2_range(1.0, 1000.0);
+
+    // Only the log ticks 10 and 100 get a long label; linear ticks over
+    // 1..1000 never land on them, so measuring linear ticks misses it.
+    let decade_label = || {
+        TickFormat::Custom(Arc::new(|v: f64| {
+            if v == 10.0 || v == 100.0 {
+                "a long decade label".to_string()
+            } else {
+                "x".to_string()
+            }
+        }))
+    };
+    let linear = ComputedLayout::from_layout(&twin().with_y2_tick_format(decade_label()));
+    let log =
+        ComputedLayout::from_layout(&twin().with_log_y2().with_y2_tick_format(decade_label()));
+    assert!(
+        log.margin_right > linear.margin_right + 30.0,
+        "log y2 margin should fit the long decade labels: {} vs {}",
+        log.margin_right,
+        linear.margin_right
+    );
+
+    // An explicit y2_axis_max extends the axis past the data, so its labels widen.
+    let hz = || TickFormat::Custom(Arc::new(|v: f64| format!("{v:.0} Hz")));
+    let data_only = ComputedLayout::from_layout(&twin().with_log_y2().with_y2_tick_format(hz()));
+    let extended = ComputedLayout::from_layout(
+        &twin()
+            .with_log_y2()
+            .with_y2_axis_max(1e6)
+            .with_y2_tick_format(hz()),
+    );
+    assert!(
+        extended.margin_right > data_only.margin_right + 10.0,
+        "y2_axis_max should widen the y2 margin: {} vs {}",
+        extended.margin_right,
+        data_only.margin_right
+    );
+}
+
+/// Brick and horizon plots fill their plot area, so they get no grid even though
+/// a horizontal categorical plot now draws vertical gridlines.
+#[test]
+fn brick_and_horizon_plots_draw_no_grid() {
+    use kuva::plot::{BarPlot, BrickPlot, HorizonPlot};
+
+    let render = |plots: Vec<Plot>| {
+        let layout = Layout::auto_from_plots(&plots);
+        SvgBackend.render_scene(&render_multiple(plots, layout))
+    };
+    let x: Vec<f64> = (0..20).map(|i| i as f64).collect();
+    let y: Vec<f64> = x.iter().map(|&t| (t * 0.5).sin() * 5.0).collect();
+    let horizon = || {
+        vec![Plot::Horizon(HorizonPlot::new().with_series(
+            "CPU",
+            x.clone(),
+            y.clone(),
+        ))]
+    };
+    let brick = || {
+        vec![Plot::Brick(BrickPlot::new().with_strigars(vec![
+            ("CAG:A".to_string(), "5A".to_string()),
+            ("CAG:A".to_string(), "8A".to_string()),
+        ]))]
+    };
+
+    assert_eq!(major_grid_lines(&render(horizon())), (0, 0), "horizon");
+    assert_eq!(major_grid_lines(&render(brick())), (0, 0), "brick");
+
+    // The control: a horizontal bar plot does draw vertical gridlines.
+    let bars = vec![Plot::Bar(
+        BarPlot::new()
+            .with_bars(vec![("A", 10.0), ("B", 20.0)])
+            .with_horizontal(true),
+    )];
+    assert!(major_grid_lines(&render(bars)).0 > 0, "horizontal bar");
+
+    // The grid can still be turned back on.
+    let plots = horizon();
+    let layout = Layout::auto_from_plots(&plots).with_show_grid(true);
+    let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
+    assert!(major_grid_lines(&svg).0 > 0, "horizon with_show_grid(true)");
+}

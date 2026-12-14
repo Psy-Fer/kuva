@@ -243,7 +243,7 @@ kuva radar data.tsv --axes var1 var2 var3 var4 \
 | `--opacity <F>` | `0.25` | Fill opacity (used with `--filled`) |
 | `--min <F>` | `0` | Shared axis minimum value |
 | `--max <F>` | data max | Shared axis maximum value |
-| `--grid-lines <N>` | `5` | Number of concentric grid rings |
+| `--grid-lines <N>` | `5` | Number of concentric grid rings (at most 1,000) |
 | `--normalize` | — | Normalise each axis independently to `[0, 1]` |
 | `--dot-size <PX>` | — | Draw dots at polygon vertices |
 | `--legend` | — | Show a legend |

@@ -153,7 +153,9 @@ impl HexbinPlot {
     /// Attach a third variable `z` and choose the aggregation function.
     ///
     /// When set, bins are colored by the aggregated `z` value rather than by
-    /// point count.
+    /// point count. `z` should have one value per point: points past the end
+    /// of a shorter `z` are left out, extra values are ignored, and rendering
+    /// adds a `hexbin.z_mismatch` warning.
     ///
     /// ```rust,no_run
     /// use kuva::plot::hexbin::{HexbinPlot, ZReduce};

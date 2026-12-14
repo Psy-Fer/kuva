@@ -200,7 +200,7 @@ let d = DensityPlot::new().with_data(data.clone()).with_bandwidth(0.1);
 </tr>
 </table>
 
-`.with_kde_samples(n)` controls how many points the curve is evaluated at (default `200`). The default is smooth enough for most screen resolutions.
+`.with_kde_samples(n)` controls how many points the curve is evaluated at (default `200`). The default is smooth enough for most screen resolutions. At most 10,000 (`MAX_KDE_SAMPLES`); a larger count is drawn as 10,000 and adds a `count.capped` warning.
 
 ---
 
@@ -272,7 +272,7 @@ Kernel density estimate of a single numeric column. Produces a smooth probabilit
 | `--y <COL>[,<COL>…]` | — | Comma-separated columns; plots one curve per column (column name = legend label). Mutually exclusive with `--color-by` when 2+ columns given |
 | `--color-by <COL>` | — | Group by this column; one curve per unique value |
 | `--filled` | off | Fill the area under each density curve |
-| `--bandwidth <F>` | *(Silverman)* | KDE bandwidth override |
+| `--bandwidth <F>` | *(Silverman)* | KDE bandwidth override; must be a finite number above 0 |
 | `--x-min <F>` | — | Lower bound for KDE evaluation; boundary reflection applied at this edge |
 | `--x-max <F>` | — | Upper bound for KDE evaluation; boundary reflection applied at this edge |
 

@@ -3,6 +3,13 @@ use crate::plot::nan_cmp::NanCmp;
 
 // ── Enums ─────────────────────────────────────────────────────────────────────
 
+/// The most series times `x` values a streamgraph draws (2,000,000). Every
+/// series is laid out at every `x`, so a long `x` with many short series costs
+/// their product. Over the limit, [`StreamgraphPlot::compute_geometry`] returns
+/// `None`, nothing is drawn and rendering adds a `streamgraph.too_many_cells`
+/// warning. At the limit the geometry and paths take a few hundred MB.
+pub const MAX_STREAM_CELLS: usize = 2_000_000;
+
 /// Baseline algorithm for the streamgraph.
 ///
 /// The baseline controls where the "floor" of the entire stack sits at each
@@ -307,10 +314,17 @@ impl StreamgraphPlot {
         }
     }
 
+    /// Number of series times `x` values, the size of the layout tables.
+    pub fn cell_count(&self) -> usize {
+        self.series.len().saturating_mul(self.x.len())
+    }
+
     /// Compute the full stream geometry (baseline + per-stream lower/upper
-    /// edges).  Used by both `bounds()` and the renderer.
+    /// edges).  Used by both `bounds()` and the renderer. `None` when there is
+    /// nothing to draw, or when [`cell_count`](Self::cell_count) is over
+    /// [`MAX_STREAM_CELLS`].
     pub fn compute_geometry(&self) -> Option<StreamGeometry> {
-        if self.x.is_empty() || self.series.is_empty() {
+        if self.x.is_empty() || self.series.is_empty() || self.cell_count() > MAX_STREAM_CELLS {
             return None;
         }
         let n_pts = self.x.len();

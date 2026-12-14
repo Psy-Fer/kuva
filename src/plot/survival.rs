@@ -232,11 +232,12 @@ pub(crate) fn km_curve(times: &[f64], events: &[bool]) -> Vec<KMPoint> {
     }
 
     // A NaN time carries no information, and `NaN == NaN` is false, so the tie
-    // scan below would never advance past it: drop those observations.
+    // scan below would never advance past it. An infinite time can't be drawn
+    // on a time axis. Both are dropped, here and in every function below.
     let mut pairs: Vec<(f64, bool)> = times
         .iter()
         .zip(events)
-        .filter(|(t, _)| !t.is_nan())
+        .filter(|(t, _)| t.is_finite())
         .map(|(&t, &e)| (t, e))
         .collect();
     pairs.sort_by(|a, b| a.0.nan_cmp(&b.0));
@@ -291,7 +292,7 @@ pub(crate) fn censoring_levels(times: &[f64], events: &[bool], km: &[KMPoint]) -
     let steps = km.get(1..).unwrap_or(&[]);
     let mut out = Vec::new();
     for (&t, &ev) in times.iter().zip(events) {
-        if ev || t.is_nan() {
+        if ev || !t.is_finite() {
             continue;
         }
         // Survival at t: the last step with step.t <= t.
@@ -310,8 +311,19 @@ pub(crate) fn median_survival(km: &[KMPoint]) -> Option<f64> {
 }
 
 /// Number of subjects still at risk (event or censoring time `>= t`) in a group.
+/// Non-finite times are left out, as in [`km_curve`].
 pub(crate) fn n_at_risk(times: &[f64], t: f64) -> usize {
-    times.iter().filter(|&&x| x >= t).count()
+    times.iter().filter(|&&x| x.is_finite() && x >= t).count()
+}
+
+/// Largest finite time over all groups, or 0 when there is none. Sets the
+/// end of the time axis and of the drawn curves.
+pub(crate) fn max_time(groups: &[KMGroup]) -> f64 {
+    groups
+        .iter()
+        .flat_map(|g| g.times.iter().copied())
+        .filter(|t| t.is_finite())
+        .fold(0.0_f64, f64::max)
 }
 
 /// Log-rank test across `groups`, returning `(chi_square, degrees_of_freedom)`.
@@ -332,7 +344,7 @@ pub(crate) fn logrank_chi2(groups: &[KMGroup]) -> Option<(f64, usize)> {
             g.times
                 .iter()
                 .zip(&g.events)
-                .filter(|(_, &e)| e)
+                .filter(|(&t, &e)| e && t.is_finite())
                 .map(|(&t, _)| t)
         })
         .collect();
@@ -348,10 +360,10 @@ pub(crate) fn logrank_chi2(groups: &[KMGroup]) -> Option<(f64, usize)> {
 
     // Each group's times and event times, sorted once, so the counts at each
     // event time are binary searches: O(n log n) overall instead of a scan of
-    // every row per event time. NaN times are never at risk and never equal
-    // an event time, so they are left out.
+    // every row per event time. Non-finite times are left out, as in
+    // `km_curve`.
     let sorted = |it: &mut dyn Iterator<Item = f64>| {
-        let mut v: Vec<f64> = it.filter(|t| !t.is_nan()).collect();
+        let mut v: Vec<f64> = it.filter(|t| t.is_finite()).collect();
         v.sort_by(f64::total_cmp);
         v
     };
@@ -534,7 +546,7 @@ mod survival_tests {
     fn censoring_levels_ref(times: &[f64], events: &[bool], km: &[KMPoint]) -> Vec<(f64, f64)> {
         let mut out = Vec::new();
         for (&t, &ev) in times.iter().zip(events) {
-            if ev || t.is_nan() {
+            if ev || !t.is_finite() {
                 continue;
             }
             let s = km.iter().rev().find(|p| p.t <= t).map_or(1.0, |p| p.s);
@@ -554,7 +566,7 @@ mod survival_tests {
                 g.times
                     .iter()
                     .zip(&g.events)
-                    .filter(|(_, &e)| e)
+                    .filter(|(&t, &e)| e && t.is_finite())
                     .map(|(&t, _)| t)
             })
             .collect();

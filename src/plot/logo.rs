@@ -55,7 +55,7 @@ impl Alphabet {
                 'A', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S',
                 'T', 'V', 'W', 'Y',
             ],
-            Alphabet::Custom(cs) => cs.clone(),
+            Alphabet::Custom(cs) => dedup_letters(cs.iter().copied()),
         }
     }
 
@@ -66,7 +66,12 @@ impl Alphabet {
 
     /// A rough IC ceiling for the alphabet: log₂ of its size.
     pub fn max_bits(&self) -> f64 {
-        (self.letters().len() as f64).log2()
+        let n = self.letters().len();
+        if n <= 1 {
+            0.0
+        } else {
+            (n as f64).log2()
+        }
     }
 
     /// Complement a base in this alphabet (A↔T for DNA, A↔U for RNA).
@@ -97,6 +102,13 @@ impl Alphabet {
 /// The column label used for gaps when [`SequenceLogo::with_include_gaps`]
 /// adds them to the stack.
 pub const GAP_LETTER: char = '-';
+
+/// Letters in first-seen order with repeats removed. Uses a set, so a large
+/// custom alphabet stays linear.
+fn dedup_letters(letters: impl IntoIterator<Item = char>) -> Vec<char> {
+    let mut seen = std::collections::HashSet::new();
+    letters.into_iter().filter(|c| seen.insert(*c)).collect()
+}
 
 // ── Units ───────────────────────────────────────────────────────────────────
 
@@ -665,7 +677,8 @@ impl SequenceLogo {
     }
 
     /// Treat lowercase input letters as soft-masked (counted as gaps)
-    /// instead of canonicalising them to uppercase.
+    /// instead of canonicalising them to uppercase. Lowercase letters that
+    /// the alphabet lists itself are still counted as letters.
     ///
     /// Only meaningful for sequence-built logos.
     pub fn with_respect_case(mut self) -> Self {
@@ -791,7 +804,12 @@ impl SequenceLogo {
     /// Uses `self.letters` (not the raw alphabet) so `with_include_gaps`,
     /// which adds a [`GAP_LETTER`] column, raises the ceiling consistently.
     pub fn max_bits(&self) -> f64 {
-        (self.letters.len() as f64).log2()
+        let n = self.letters.len();
+        if n <= 1 {
+            0.0
+        } else {
+            (n as f64).log2()
+        }
     }
 
     /// Ceiling on the y-axis for the current [`LogoUnits`].
@@ -936,14 +954,17 @@ impl SequenceLogo {
 /// Count letters per position across an equal-length sequence set.
 ///
 /// Returns the column letters (the alphabet, plus [`GAP_LETTER`] when
-/// `include_gaps`) and the `[position][letter]` count matrix.
+/// `include_gaps` and the alphabet doesn't already list it) and the
+/// `[position][letter]` count matrix.
 ///
 /// Character handling per the logo conventions:
 /// - whitespace: skipped entirely;
-/// - lowercase: uppercased, unless `respect_case` — then counted as a gap
-///   (soft-masked regions from upstream maskers);
+/// - a character the alphabet lists exactly: counted as that letter, so a
+///   custom alphabet can hold both `A` and `a`;
+/// - other lowercase: uppercased, unless `respect_case`, in which case it is
+///   counted as a gap (soft-masked regions from upstream maskers);
 /// - gap characters (`-`, `.`): counted in the [`GAP_LETTER`] column when
-///   `include_gaps`, otherwise dropped;
+///   `include_gaps` or the alphabet lists `-`, otherwise dropped;
 /// - IUPAC ambiguity codes: treated as gaps, with a one-time stderr warning;
 /// - anything else: dropped silently.
 fn count_matrix(
@@ -953,12 +974,14 @@ fn count_matrix(
     include_gaps: bool,
 ) -> (Vec<char>, Vec<Vec<f64>>) {
     let mut letters = alphabet.letters();
-    if include_gaps {
+    if include_gaps && !letters.contains(&GAP_LETTER) {
         letters.push(GAP_LETTER);
     }
     let letter_index: HashMap<char, usize> =
         letters.iter().enumerate().map(|(i, c)| (*c, i)).collect();
-    let gap_idx = include_gaps.then(|| letters.len() - 1);
+    // `-` is a column when `include_gaps` adds it or a custom alphabet lists
+    // it; gaps are counted there in both cases.
+    let gap_idx = letter_index.get(&GAP_LETTER).copied();
 
     let width = seqs.first().map(|s| s.chars().count()).unwrap_or(0);
     let mut matrix = vec![vec![0.0_f64; letters.len()]; width];
@@ -987,13 +1010,14 @@ fn count_matrix(
                 count_gap(row);
                 continue;
             }
-            if respect_case && c.is_lowercase() {
+            if respect_case && c.is_lowercase() && !letter_index.contains_key(&c) {
                 // Soft-masked base — honour the masker's judgement.
                 count_gap(row);
                 continue;
             }
             let upper = c.to_ascii_uppercase();
-            if let Some(&idx) = letter_index.get(&upper) {
+            // Exact match first, so a custom alphabet can hold both cases.
+            if let Some(&idx) = letter_index.get(&c).or_else(|| letter_index.get(&upper)) {
                 row[idx] += 1.0;
             } else if is_ambiguity(upper, alphabet) {
                 if !warned_ambiguous {
@@ -1041,7 +1065,7 @@ pub fn parse_fasta(text: &str) -> Vec<(String, String)> {
     let mut header: Option<String> = None;
     let mut seq = String::new();
     for raw in text.lines() {
-        let line = raw.trim_end();
+        let line = raw.trim();
         if let Some(rest) = line.strip_prefix('>') {
             if let Some(h) = header.take() {
                 if !seq.is_empty() {
@@ -1309,5 +1333,83 @@ mod tests {
             .unwrap()
             .with_legend();
         assert!(forced.legend_visible());
+    }
+
+    #[test]
+    fn custom_alphabet_empty_singleton_and_duplicates_stay_finite() {
+        let empty = Alphabet::Custom(vec![]);
+        assert_eq!(empty.max_bits(), 0.0);
+        assert_eq!(
+            SequenceLogo::from_matrix(vec![vec![]], empty).max_bits(),
+            0.0
+        );
+        let single = Alphabet::Custom(vec!['A']);
+        assert_eq!(single.max_bits(), 0.0);
+        assert_eq!(
+            SequenceLogo::from_matrix(vec![vec![1.0]], single).max_bits(),
+            0.0
+        );
+        let dup = Alphabet::Custom(vec!['A', 'A', 'C', 'G']);
+        assert_eq!(dup.letters(), vec!['A', 'C', 'G']);
+        assert!((dup.max_bits() - 3.0_f64.log2()).abs() < 1e-12);
+
+        // Gap already in custom alphabet is not duplicated when include_gaps is enabled.
+        let with_gap = SequenceLogo::from_sequences(["A-"], Alphabet::Custom(vec!['A', 'C', '-']))
+            .unwrap()
+            .with_include_gaps();
+        assert_eq!(with_gap.letters, vec!['A', 'C', '-']);
+        assert_eq!(with_gap.matrix[1], vec![0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn exact_letter_wins_over_uppercase_in_custom_alphabet() {
+        let alpha = Alphabet::Custom(vec!['A', 'a']);
+        let logo = SequenceLogo::from_sequences(["a", "A", "a"], alpha.clone()).unwrap();
+        assert_eq!(logo.matrix[0], vec![1.0, 2.0]);
+        let logo = SequenceLogo::from_sequences(["a", "A", "a"], alpha)
+            .unwrap()
+            .with_respect_case();
+        assert_eq!(logo.matrix[0], vec![1.0, 2.0]);
+    }
+
+    #[test]
+    fn dash_in_custom_alphabet_counts_without_include_gaps() {
+        let alpha = Alphabet::Custom(vec!['A', '-']);
+        let logo = SequenceLogo::from_sequences(["-", "A", ".", "-"], alpha).unwrap();
+        assert_eq!(logo.letters, vec!['A', '-']);
+        assert_eq!(logo.matrix[0], vec![1.0, 3.0]);
+        // Without `-` in the alphabet, gaps are still dropped by default.
+        let logo = SequenceLogo::from_sequences(["-", "A"], Alphabet::Dna).unwrap();
+        assert_eq!(logo.matrix[0], vec![1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn large_custom_alphabet_dedups_in_linear_time() {
+        // 200,000 distinct letters plus a repeat of each. The old list scan
+        // took several seconds per `letters()` call at this size.
+        let distinct: Vec<char> = (0x4E00u32..0x4E00 + 200_000)
+            .filter_map(char::from_u32)
+            .collect();
+        let mut cs = distinct.clone();
+        cs.extend_from_slice(&distinct);
+        let t = std::time::Instant::now();
+        let letters = Alphabet::Custom(cs).letters();
+        assert_eq!(letters, distinct);
+        assert!(t.elapsed().as_secs_f64() < 1.0, "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn parse_fasta_accepts_leading_whitespace_before_header() {
+        let recs = parse_fasta("  >seq1\nACGT\n");
+        assert_eq!(recs, vec![("seq1".to_string(), "ACGT".to_string())]);
+    }
+
+    #[test]
+    fn respect_case_keeps_lowercase_non_ascii_custom_letters() {
+        let logo = SequenceLogo::from_sequences(["αβ"], Alphabet::Custom(vec!['α', 'β']))
+            .unwrap()
+            .with_respect_case();
+        assert_eq!(logo.matrix[0], vec![1.0, 0.0]);
+        assert_eq!(logo.matrix[1], vec![0.0, 1.0]);
     }
 }

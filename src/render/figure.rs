@@ -957,6 +957,17 @@ impl Figure {
 
 /// Clone a Layout field by field.
 pub(crate) fn clone_layout(l: &Layout) -> Layout {
+    clone_layout_inner(l, true)
+}
+
+/// [`clone_layout`] without `x_categories` and `legend_entries` (both left `None`), for a
+/// caller that replaces them. A wrapped sequence logo builds every row from the whole
+/// logo's layout, whose `x_categories` has one label per position.
+pub(crate) fn clone_layout_without_categories(l: &Layout) -> Layout {
+    clone_layout_inner(l, false)
+}
+
+fn clone_layout_inner(l: &Layout, categories: bool) -> Layout {
     let mut new = Layout::new(l.x_range, l.y_range);
     new.width = l.width;
     new.height = l.height;
@@ -972,7 +983,9 @@ pub(crate) fn clone_layout(l: &Layout) -> Layout {
     new.y_label = l.y_label.clone();
     new.title = l.title.clone();
     new.subtitle = l.subtitle.clone();
-    new.x_categories = l.x_categories.clone();
+    if categories {
+        new.x_categories = l.x_categories.clone();
+    }
     new.y_categories = l.y_categories.clone();
     new.y_category_positions = l.y_category_positions.clone();
     new.show_legend = l.show_legend;
@@ -981,7 +994,9 @@ pub(crate) fn clone_layout(l: &Layout) -> Layout {
     new.legend_width = l.legend_width;
     new.legend_needs = l.legend_needs.clone();
     new.legend_width_override = l.legend_width_override;
-    new.legend_entries = l.legend_entries.clone();
+    if categories {
+        new.legend_entries = l.legend_entries.clone();
+    }
     new.legend_title = l.legend_title.clone();
     new.legend_groups = l.legend_groups.clone();
     new.legend_box = l.legend_box;
