@@ -10,7 +10,7 @@ use kuva::render::plots::Plot;
 use kuva::render::render::render_multiple;
 
 use crate::data::{parse_colormap, ColSpec, DataTable, HeaderMode, InputArgs, NaSet};
-use crate::layout_args::{apply_base_args, BaseArgs};
+use crate::layout_args::{apply_base_args, parse_finite, parse_non_negative, BaseArgs};
 use crate::output::write_output;
 
 /// Clustered and annotated heatmap from a wide matrix (first column as row labels).
@@ -82,7 +82,7 @@ pub struct ClustermapArgs {
     pub row_labels_left: bool,
 
     /// Slant of the column labels in degrees: 0 flat, 45 (default), 90 vertical.
-    #[arg(long, value_name = "DEG")]
+    #[arg(long, value_name = "DEG", allow_hyphen_values = true, value_parser = parse_finite)]
     pub col_label_rotation: Option<f64>,
 
     /// Fixed cell size in pixels, `W` or `WxH`; the canvas grows to fit the table.
@@ -90,7 +90,7 @@ pub struct ClustermapArgs {
     pub cell_size: Option<String>,
 
     /// Gap between cells in pixels (0 makes them touch).
-    #[arg(long, value_name = "PX")]
+    #[arg(long, value_name = "PX", value_parser = parse_non_negative)]
     pub cell_gap: Option<f64>,
 
     /// Legend text for missing values in cells and strips (default `NA`), e.g. `No call`.
@@ -150,7 +150,7 @@ fn split_annot_spec(spec: &str) -> Result<(PathBuf, ColSpec), String> {
     if Path::new(spec).is_file() {
         return Ok((PathBuf::from(spec), ColSpec::Index(1)));
     }
-    for (i, _) in spec.match_indices(':') {
+    for (i, _) in spec.rmatch_indices(':') {
         let (file, col) = (&spec[..i], &spec[i + 1..]);
         if Path::new(file).is_file() {
             let col = col.parse::<ColSpec>()?;

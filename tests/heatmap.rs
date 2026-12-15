@@ -632,3 +632,56 @@ fn test_heatmap_bad_edges_fall_back() {
     };
     assert_eq!(render(bad), render(plain));
 }
+
+#[test]
+fn tiny_span_heatmap_cells_reach_the_colour_bar_top() {
+    let top = ColorMap::Viridis.map(1.0);
+    let heatmap = Heatmap::new()
+        .with_data(vec![vec![1e-16, 2e-16], vec![2e-16, 2e-16]])
+        .with_color_map(ColorMap::Viridis);
+    let plots = vec![Plot::Heatmap(heatmap)];
+    let layout = Layout::auto_from_plots(&plots);
+    let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
+    let n = svg.matches(&format!("fill=\"{top}\"")).count();
+    assert!(
+        n >= 2,
+        "the max cells should use the colour bar's top colour, not only the bar itself"
+    );
+}
+
+#[test]
+fn heatmap_infinite_cell_does_not_flatten_the_other_colours() {
+    // The colour range included the infinite cell, so every finite cell got
+    // the bottom colour and the colour bar was left out. Now the range is
+    // taken from the finite cells and the infinite one gets the top colour.
+    let heatmap = Heatmap::new()
+        .with_data(vec![vec![1.0, 2.0], vec![3.0, f64::INFINITY]])
+        .with_color_map(ColorMap::Viridis)
+        .with_legend("dB");
+    let plots = vec![Plot::Heatmap(heatmap)];
+    let layout = Layout::auto_from_plots(&plots);
+    let svg = SvgBackend::new()
+        .with_rect_batching(false)
+        .render_scene(&render_multiple(plots, layout));
+    common::write_test_output("test_outputs/heatmap_infinite_cell.svg", svg.clone()).unwrap();
+    // Cells are the wide rects; the colour bar's are narrow.
+    let cells: Vec<&str> = svg
+        .split("<rect")
+        .skip(1)
+        .filter(|r| {
+            r.split("width=\"")
+                .nth(1)
+                .and_then(|w| w[..w.find('"')?].parse::<f64>().ok())
+                .is_some_and(|w| w > 50.0 && w < 400.0)
+        })
+        .collect();
+    assert_eq!(cells.len(), 4, "{cells:?}");
+    let count = |t: f64| {
+        let c = format!("fill=\"{}\"", ColorMap::Viridis.map(t));
+        cells.iter().filter(|r| r.contains(&c)).count()
+    };
+    assert_eq!(count(0.0), 1, "{cells:?}");
+    assert_eq!(count(0.5), 1, "{cells:?}");
+    assert_eq!(count(1.0), 2, "{cells:?}");
+    assert!(svg.contains(">dB</text>"), "colour bar missing");
+}

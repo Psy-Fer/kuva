@@ -60,8 +60,8 @@ impl CategoryStyle {
         }
         let default_palette;
         let palette: &[String] = match self.palette {
-            Some(ref p) => &p.0,
-            None => {
+            Some(ref p) if !p.0.is_empty() => &p.0,
+            _ => {
                 default_palette = Palette::category10();
                 default_palette.colors()
             }
@@ -152,8 +152,10 @@ impl Clustermap {
             self.cell_style
                 .resolve(d.iter().flatten().map(String::as_str))
         } else if let Some(ref map) = self.discrete_color_map {
+            let fixed = self.shape_fixed();
+            let cm = fixed.as_ref().unwrap_or(self);
             let values =
-                crate::render::render::apply_normalization(self.data.clone(), &self.normalization);
+                crate::render::render::apply_normalization(cm.data.clone(), &cm.normalization);
             let mut entries = map.entries(values.iter().flatten());
             if let Some(ref na) = self.cell_style.na_label {
                 for e in entries.iter_mut().filter(|e| e.value.is_empty()) {
@@ -248,8 +250,8 @@ mod tests {
         }
         let default_palette = Palette::category10();
         let palette: &[String] = match style.palette {
-            Some(ref p) => &p.0,
-            None => default_palette.colors(),
+            Some(ref p) if !p.0.is_empty() => &p.0,
+            _ => default_palette.colors(),
         };
         let mut next = start;
         let mut out: Vec<CategoryEntry> = ordered
@@ -304,9 +306,18 @@ mod tests {
         };
         for _ in 0..400 {
             // Repeated names in `order`, and repeated keys in colours and
-            // labels, where the first one wins.
+            // labels, where the first one wins. The palette is the default,
+            // empty (which falls back to the default) or short (so it wraps).
+            let palette = match next() % 3 {
+                0 => None,
+                1 => Some(crate::plot::clustermap::CategoryPalette(Vec::new())),
+                _ => Some(crate::plot::clustermap::CategoryPalette(vec![
+                    "#111111".into(),
+                    "#222222".into(),
+                ])),
+            };
             let style = CategoryStyle {
-                palette: None,
+                palette,
                 colors: pick(4)
                     .into_iter()
                     .enumerate()

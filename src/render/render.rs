@@ -3275,9 +3275,11 @@ fn add_heatmap(heatmap: &Heatmap, scene: &mut Scene, computed: &ComputedLayout) 
         return;
     }
 
+    // Range over finite values, so one infinite cell can't flatten the rest;
+    // infinite cells take the end colour on their side.
     let mut min = f64::INFINITY;
     let mut max = f64::NEG_INFINITY;
-    for &v in heatmap.data.iter().flatten() {
+    for &v in heatmap.data.iter().flatten().filter(|v| v.is_finite()) {
         if v < min {
             min = v;
         }
@@ -3285,7 +3287,14 @@ fn add_heatmap(heatmap: &Heatmap, scene: &mut Scene, computed: &ComputedLayout) 
             max = v;
         }
     }
-    let norm = |v: f64| (v - min) / (max - min + f64::EPSILON);
+    let span = max - min;
+    let norm = |v: f64| {
+        if span.is_finite() && span > 0.0 {
+            (v - min) / span
+        } else {
+            0.0
+        }
+    };
 
     let cmap = if computed.bw_mode {
         crate::render::bw::bw_colormap()
@@ -8499,23 +8508,76 @@ fn euclidean_dist_matrix(data: &[Vec<f64>]) -> Vec<Vec<f64>> {
     dm
 }
 
+/// Relative spread below which a row or column is treated as constant when
+/// z-scoring: values that differ from their mean by at most this fraction of
+/// it are rounding error (0.1 + 0.2 against 0.3), not data.
+const ZSCORE_REL_TOL: f64 = 1e-12;
+
+/// Mean and population standard deviation of the finite values, for z-scores.
+///
+/// Non-finite values are left out. The deviation is computed scaled by the
+/// largest deviation so tiny (1e-20) and huge values don't underflow or
+/// overflow when squared. The deviation is 0 when there are no finite values,
+/// they are all equal, or they spread by no more than [`ZSCORE_REL_TOL`] of the
+/// mean; callers then give every finite value a z-score of 0.
+fn zscore_values(values: impl Iterator<Item = f64> + Clone) -> (f64, f64) {
+    let mut count = 0usize;
+    let mut sum = 0.0f64;
+    for v in values.clone() {
+        if v.is_finite() {
+            count += 1;
+            sum += v;
+        }
+    }
+    if count == 0 {
+        return (0.0, 0.0);
+    }
+    let n = count as f64;
+    let mean = sum / n;
+    let mut max_dev = 0.0f64;
+    for v in values.clone() {
+        if v.is_finite() {
+            let d = (v - mean).abs();
+            if d > max_dev {
+                max_dev = d;
+            }
+        }
+    }
+    if max_dev == 0.0 || !max_dev.is_finite() || max_dev <= ZSCORE_REL_TOL * mean.abs() {
+        return (mean, 0.0);
+    }
+    let var_scaled = values
+        .filter(|v| v.is_finite())
+        .map(|v| {
+            let s = (v - mean) / max_dev;
+            s * s
+        })
+        .sum::<f64>()
+        / n;
+    (mean, max_dev * var_scaled.sqrt())
+}
+
 pub(crate) fn apply_normalization(data: Vec<Vec<f64>>, norm: &ClustermapNorm) -> Vec<Vec<f64>> {
     match norm {
         ClustermapNorm::None => data,
         ClustermapNorm::RowZScore => data
             .into_iter()
             .map(|row| {
-                let n = row.len() as f64;
-                if n == 0.0 {
+                if row.is_empty() {
                     return row;
                 }
-                let mean = row.iter().sum::<f64>() / n;
-                let std = (row.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / n).sqrt();
-                if std < f64::EPSILON {
-                    row.iter().map(|_| 0.0).collect()
-                } else {
-                    row.iter().map(|&v| (v - mean) / std).collect()
-                }
+                let (mean, std) = zscore_values(row.iter().copied());
+                row.into_iter()
+                    .map(|v| {
+                        if !v.is_finite() {
+                            f64::NAN
+                        } else if std == 0.0 {
+                            0.0
+                        } else {
+                            (v - mean) / std
+                        }
+                    })
+                    .collect()
             })
             .collect(),
         ClustermapNorm::ColZScore => {
@@ -8526,15 +8588,15 @@ pub(crate) fn apply_normalization(data: Vec<Vec<f64>>, norm: &ClustermapNorm) ->
             let n_rows = data.len();
             let mut result = data.clone();
             for c in 0..n_cols {
-                let col: Vec<f64> = data.iter().map(|r| r[c]).collect();
-                let mean = col.iter().sum::<f64>() / n_rows as f64;
-                let std =
-                    (col.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / n_rows as f64).sqrt();
+                let (mean, std) = zscore_values(data.iter().map(|r| r[c]));
                 for r in 0..n_rows {
-                    result[r][c] = if std < f64::EPSILON {
+                    let v = data[r][c];
+                    result[r][c] = if !v.is_finite() {
+                        f64::NAN
+                    } else if std == 0.0 {
                         0.0
                     } else {
-                        (data[r][c] - mean) / std
+                        (v - mean) / std
                     };
                 }
             }
@@ -8879,7 +8941,11 @@ pub(crate) fn clustermap_frame(cm: &Clustermap, tsf: f64, fonts: &FontSet) -> Cl
     let row_label_w = widest(&cm.row_labels)
         .map(|w| (w + 10.0).clamp(30.0, 200.0))
         .unwrap_or(0.0);
-    let rot = cm.col_label_rotation.abs().clamp(0.0, 90.0);
+    let rot = if cm.col_label_rotation.is_finite() {
+        cm.col_label_rotation.abs().clamp(0.0, 90.0)
+    } else {
+        45.0
+    };
     let (sin_r, cos_r) = rot.to_radians().sin_cos();
     // Band for the column labels: the widest label's reach away from the body at this slant,
     // plus the text height across it and a gap either side.
@@ -8965,9 +9031,11 @@ pub(crate) fn clustermap_frame(cm: &Clustermap, tsf: f64, fonts: &FontSet) -> Cl
 /// to draw as its dendrogram.
 ///
 /// A computed (UPGMA) tree's leaf `i` is index `i`. A supplied tree's leaves
-/// are matched to the axis labels, and each index is used once, at its first
-/// leaf, so a tree whose leaves repeat a label can't make the body longer than
-/// the axis (it used to give leaves x leaves cells). The dendrogram places
+/// are matched to the axis labels. When a label repeats, its leaves take the
+/// rows (or columns) with that label in data order, and each index is used
+/// once, so a tree whose leaves repeat a label more often than the axis does
+/// can't make the body longer than the axis (it used to give leaves x leaves
+/// cells). The dendrogram places
 /// every leaf one cell apart, so when a supplied tree has leaves that match no
 /// label, or repeat one, it no longer lines up with the body: it is not drawn
 /// and a `clustermap.tree_mismatch` warning is added. Without a tree the axis
@@ -8994,23 +9062,19 @@ fn clustermap_leaf_order(
         let order = leaves.iter().copied().filter(|&id| id < n).collect();
         return (order, Some((nodes, root)));
     }
-    let label_to_idx: HashMap<&str, usize> = labels
-        .iter()
-        .take(n)
-        .enumerate()
-        .map(|(i, s)| (s.as_str(), i))
-        .collect();
-    let mut used = vec![false; n];
+    // Indices for each label in data order; each leaf takes the next unused one.
+    let mut label_to_idx: HashMap<&str, std::collections::VecDeque<usize>> = HashMap::new();
+    for (i, s) in labels.iter().take(n).enumerate() {
+        label_to_idx.entry(s.as_str()).or_default().push_back(i);
+    }
     let mut order = Vec::with_capacity(leaves.len().min(n));
     for &id in &leaves {
         if let Some(i) = nodes[id]
             .label
             .as_deref()
-            .and_then(|l| label_to_idx.get(l).copied())
+            .and_then(|l| label_to_idx.get_mut(l)?.pop_front())
         {
-            if !std::mem::replace(&mut used[i], true) {
-                order.push(i);
-            }
+            order.push(i);
         }
     }
     if order.len() == leaves.len() {
@@ -9019,13 +9083,33 @@ fn clustermap_leaf_order(
     scene.warn(
         "clustermap.tree_mismatch",
         format!(
-            "clustermap {what} tree has {} leaves but only {} match distinct {what} labels; \
+            "clustermap {what} tree has {} leaves but only {} could be matched to {what} labels; \
              its dendrogram is not drawn",
             leaves.len(),
             order.len()
         ),
     );
     (order, None)
+}
+
+/// Labels that appear more than once in `labels`, each listed once, in order
+/// of first appearance.
+fn repeated_labels(labels: &[String]) -> Vec<&str> {
+    let mut seen: HashMap<&str, bool> = HashMap::new();
+    let mut repeated = Vec::new();
+    for l in labels {
+        match seen.get_mut(l.as_str()) {
+            None => {
+                seen.insert(l.as_str(), false);
+            }
+            Some(listed) => {
+                if !std::mem::replace(listed, true) {
+                    repeated.push(l.as_str());
+                }
+            }
+        }
+    }
+    repeated
 }
 
 fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout) {
@@ -9074,6 +9158,25 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
                     "clustermap has {n} {what}, more than the {} that are clustered; \
                      they are kept in data order",
                     crate::plot::clustermap::MAX_CLUSTER_LEAVES
+                ),
+            );
+        }
+    }
+
+    // Rows or columns that share a label are all kept and drawn; the warning
+    // is there because a repeated gene or sample name is often a data mistake.
+    for (labels, what) in [(&cm.row_labels, "row"), (&cm.col_labels, "column")] {
+        let repeated = labels.as_deref().map(repeated_labels).unwrap_or_default();
+        if let Some(first) = repeated.first() {
+            let more = match repeated.len() {
+                1 => String::new(),
+                n => format!(" and {} more", n - 1),
+            };
+            scene.warn(
+                "clustermap.duplicate_labels",
+                format!(
+                    "clustermap {what} labels repeat ('{first}'{more}); every {what} is kept, \
+                     and a supplied {what} tree's leaves with that label take them in data order"
                 ),
             );
         }
@@ -9164,9 +9267,11 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
     // ── Step 3: Normalization ─────────────────────────────────────────────────
     let data = apply_normalization(data, &cm.normalization);
 
+    // Range over finite values: non-finite cells are drawn as missing, and an
+    // infinite one would otherwise flatten every other cell to one colour.
     let mut v_min = f64::INFINITY;
     let mut v_max = f64::NEG_INFINITY;
-    for &v in data.iter().flatten() {
+    for &v in data.iter().flatten().filter(|v| v.is_finite()) {
         if v < v_min {
             v_min = v;
         }
@@ -9174,8 +9279,14 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
             v_max = v;
         }
     }
-    let norm_val =
-        |v: f64| -> f64 { ((v - v_min) / (v_max - v_min + f64::EPSILON)).clamp(0.0, 1.0) };
+    let span = v_max - v_min;
+    let norm_val = |v: f64| -> f64 {
+        if !span.is_finite() || span <= 0.0 {
+            0.0
+        } else {
+            ((v - v_min) / span).clamp(0.0, 1.0)
+        }
+    };
     // Colour of the cell at (row, col) in display order, by gradient, category or bin.
     let cell_entries = cm.cell_legend_group().map(|(_, e)| e).unwrap_or_default();
     let cell_colors = crate::plot::clustermap::CategoryColors::new(&cell_entries);
@@ -9187,6 +9298,8 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
                 map.bin_of(data[row_k][col_k])
                     .map_or(crate::plot::clustermap::NA_COLOR, |b| b.color.as_str()),
             )
+        } else if !data[row_k][col_k].is_finite() {
+            Color::from(crate::plot::clustermap::NA_COLOR)
         } else {
             Color::from(cmap.map(norm_val(data[row_k][col_k])))
         }
@@ -9194,7 +9307,16 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
     // Text for a cell's value label and tooltip.
     let cell_text = |row_k: usize, col_k: usize| -> String {
         if numeric {
-            format!("{:.2}", data[row_k][col_k])
+            let v = data[row_k][col_k];
+            if v.is_finite() {
+                format!("{v:.2}")
+            } else {
+                cm.cell_style
+                    .na_label
+                    .as_deref()
+                    .unwrap_or("NA")
+                    .to_string()
+            }
         } else {
             cat_data[row_k][col_k].to_string()
         }
@@ -9224,8 +9346,8 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
     // Drawn size of a cell (and of an annotation strip's cell) along a pitch: the pitch less
     // the cell gap, or 99% of it by default.
     let inset = |pitch: f64| match cm.cell_gap {
-        Some(g) => (pitch - g).max(0.0),
-        None => pitch * 0.99,
+        Some(g) if g.is_finite() && g >= 0.0 => (pitch - g).max(0.0),
+        _ => pitch * 0.99,
     };
 
     // ── Step 5: Row dendrogram ────────────────────────────────────────────────

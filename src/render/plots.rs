@@ -496,10 +496,15 @@ pub(crate) fn colorbar_linear(
         return None;
     }
     let cmap = cmap.clone();
+    let span = max - min;
     Some(ColorBarInfo {
         map_fn: Arc::new(move |t| {
-            let norm = (t - min) / (max - min + f64::EPSILON);
-            cmap.map(norm.clamp(0.0, 1.0))
+            let norm = if !span.is_finite() || span <= 0.0 {
+                0.0
+            } else {
+                ((t - min) / span).clamp(0.0, 1.0)
+            };
+            cmap.map(norm)
         }),
         min_value: min,
         max_value: max,
@@ -1722,12 +1727,14 @@ impl Plot {
                     .iter()
                     .flatten()
                     .cloned()
+                    .filter(|v| v.is_finite())
                     .fold(f64::INFINITY, f64::min);
                 let max = hm
                     .data
                     .iter()
                     .flatten()
                     .cloned()
+                    .filter(|v| v.is_finite())
                     .fold(f64::NEG_INFINITY, f64::max);
                 colorbar_linear(&cmap_of(&hm.color_map), min, max, hm.legend_label.clone())
             }
@@ -1812,11 +1819,13 @@ impl Plot {
                     .iter()
                     .flatten()
                     .cloned()
+                    .filter(|v| v.is_finite())
                     .fold(f64::INFINITY, f64::min);
                 let max = values
                     .iter()
                     .flatten()
                     .cloned()
+                    .filter(|v| v.is_finite())
                     .fold(f64::NEG_INFINITY, f64::max);
                 colorbar_linear(&cmap_of(&cm.color_map), min, max, cm.legend_label.clone())
             }

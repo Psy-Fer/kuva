@@ -481,6 +481,10 @@ impl Clustermap {
     }
 
     /// Set row labels in original data order (top to bottom).
+    ///
+    /// Labels may repeat: every row is kept and drawn, and rendering adds a
+    /// `clustermap.duplicate_labels` warning, since a repeated name is often a
+    /// mistake in the data. The same applies to column labels.
     pub fn with_row_labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.row_labels = Some(labels.into_iter().map(|s| s.into()).collect());
         self
@@ -514,7 +518,8 @@ impl Clustermap {
     /// Provide a pre-built row tree instead of auto-clustering.
     ///
     /// The tree's leaf labels must match the row labels set via `with_row_labels`.
-    /// A hand-built tree is trimmed the way the phylo renderer trims it: child
+    /// When a label repeats, the leaves with that label take the rows with it
+    /// in data order. A hand-built tree is trimmed the way the phylo renderer trims it: child
     /// ids outside `nodes`, children already reached and edges back up the tree
     /// are dropped, and a root outside `nodes` leaves no rows.
     pub fn with_row_tree(mut self, tree: PhyloTree) -> Self {

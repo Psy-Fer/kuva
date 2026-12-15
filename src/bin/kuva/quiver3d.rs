@@ -6,7 +6,7 @@ use kuva::render::plots::Plot;
 use kuva::render::render::render_multiple;
 
 use crate::data::{parse_colormap, ColSpec, DataTable, InputArgs};
-use crate::layout_args::{apply_base_args, BaseArgs};
+use crate::layout_args::{apply_base_args, parse_finite, parse_non_negative, BaseArgs};
 use crate::output::write_output;
 use crate::quiver::CliPivot;
 
@@ -127,26 +127,6 @@ pub struct Quiver3DArgs {
 
     #[command(flatten)]
     pub base: BaseArgs,
-}
-
-/// Reject `nan`/`inf`: the builders only `debug_assert!` finiteness, so a
-/// release build would otherwise draw NaN coordinates.
-fn parse_finite(s: &str) -> Result<f64, String> {
-    let v: f64 = s.parse().map_err(|_| format!("'{s}' is not a number"))?;
-    if v.is_finite() {
-        Ok(v)
-    } else {
-        Err(format!("must be a finite number, got '{s}'"))
-    }
-}
-
-fn parse_non_negative(s: &str) -> Result<f64, String> {
-    let v = parse_finite(s)?;
-    if v >= 0.0 {
-        Ok(v)
-    } else {
-        Err(format!("must be zero or positive, got '{s}'"))
-    }
 }
 
 pub fn run(args: Quiver3DArgs) -> Result<(), String> {
