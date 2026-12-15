@@ -163,7 +163,7 @@ kuva scatter3d data.tsv --x x --y y --z z \
 | `--z-label <S>` | — | Z-axis label |
 | `--no-grid` | grid on | Hide back-wall grid lines |
 | `--no-box` | box on | Hide wireframe bounding box |
-| `--grid-lines <N>` | `5` | Grid/tick divisions per axis |
+| `--grid-lines <N>` | `5` | Grid/tick divisions per axis (at most 1,000) |
 | `--z-axis-left` | auto | Force Z axis to the left side |
 
 **See also:** [3D Surface Plot](./surface3d.md) for a continuous surface instead of points, [Scatter Plot](./scatter.md) for the 2D equivalent.

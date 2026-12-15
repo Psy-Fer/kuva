@@ -2,6 +2,18 @@ use crate::plot::colormap::ColorMap;
 use crate::plot::legend::ColorBarInfo;
 use std::sync::Arc;
 
+/// The most `calendar.period_skipped` warnings that name a rejected period.
+/// Rendering reports the rest with one more warning that counts them.
+pub const MAX_PERIOD_WARNINGS: usize = 10;
+
+/// Most day cells a calendar draws, summed over all its periods (36,600 is
+/// about 100 years). Each day is a cell in the scene, and two dates or a data
+/// file with thousands of distinct years could ask for millions. Periods are
+/// drawn in order up to the limit: the one that crosses it ends early and
+/// later ones are left out, with a `calendar.too_many_days` render warning.
+/// [`CalendarPlot::check_periods`] returns an error instead.
+pub const MAX_CALENDAR_DAYS: u64 = 36_600;
+
 /// Aggregation function for multiple values on the same day.
 #[derive(Debug, Clone, Default)]
 pub enum CalendarAgg {
@@ -361,22 +373,66 @@ impl CalendarPlot {
     ///
     /// Rendering does not fail on a bad period: it leaves the period out and
     /// adds a `calendar.period_skipped` warning to the scene. Call this first
-    /// to reject the input instead, as the CLI does for `--start`/`--end`.
+    /// to reject the input instead, as the CLI does.
+    ///
+    /// Also returns an error when the periods drawn (the explicit ones, the
+    /// years set with `with_years`, or the years found in the data) cover
+    /// more than [`MAX_CALENDAR_DAYS`] days in all.
     pub fn check_periods(&self) -> Result<(), String> {
         self.periods
             .iter()
             .flatten()
-            .try_for_each(|p| resolve_period(p).map(|_| ()))
+            .try_for_each(|p| resolve_period(p).map(|_| ()))?;
+        let days = self.requested_days();
+        if days > MAX_CALENDAR_DAYS {
+            return Err(too_many_days(days));
+        }
+        Ok(())
     }
 
-    /// Why each explicit period that rendering leaves out was rejected.
+    /// The days all the periods to draw cover, before [`MAX_CALENDAR_DAYS`]
+    /// is applied.
+    pub(crate) fn requested_days(&self) -> u64 {
+        self.all_periods().iter().map(period_days).sum()
+    }
+
+    /// The `calendar.too_many_days` warning, when the periods cover more
+    /// than [`MAX_CALENDAR_DAYS`] days.
+    pub(crate) fn day_limit_warning(&self) -> Option<String> {
+        let days = self.requested_days();
+        (days > MAX_CALENDAR_DAYS).then(|| {
+            format!(
+                "{}; the first {MAX_CALENDAR_DAYS} days are drawn",
+                too_many_days(days)
+            )
+        })
+    }
+
+    /// Why the explicit periods that rendering leaves out were rejected: one
+    /// message for each of the first [`MAX_PERIOD_WARNINGS`], then one that
+    /// counts the rest, so a long list of bad periods gives a short report.
     pub(crate) fn skipped_periods(&self) -> Vec<String> {
-        self.periods
+        let mut msgs = Vec::new();
+        let mut more = 0usize;
+        for e in self
+            .periods
             .iter()
             .flatten()
             .filter_map(|p| resolve_period(p).err())
-            .map(|e| format!("{e}; the period is not drawn"))
-            .collect()
+        {
+            if msgs.len() < MAX_PERIOD_WARNINGS {
+                msgs.push(format!("{e}; the period is not drawn"));
+            } else {
+                more += 1;
+            }
+        }
+        if more > 0 {
+            let s = if more == 1 { "" } else { "s" };
+            msgs.push(format!(
+                "{more} more period{s} with a bad date or a reversed range are not drawn"
+            ));
+        }
+        msgs
     }
 
     /// Detect calendar years present in data (sorted).
@@ -402,7 +458,30 @@ impl CalendarPlot {
     /// Explicit periods that [`CalendarPlot::check_periods`] rejects are left
     /// out; the renderer reports each one as a `calendar.period_skipped`
     /// warning.
+    ///
+    /// The periods are cut to [`MAX_CALENDAR_DAYS`] days in all.
     pub(crate) fn detect_periods(&self) -> Vec<PeriodTriple> {
+        let mut left = MAX_CALENDAR_DAYS;
+        let mut out = Vec::new();
+        for (label, start, end) in self.all_periods() {
+            if left == 0 {
+                break;
+            }
+            let days = period_days(&(String::new(), start, end));
+            let end = if days > left {
+                let jd = to_jd(start.0, start.1, start.2) + left as i64 - 1;
+                from_jd(jd)
+            } else {
+                end
+            };
+            left = left.saturating_sub(days);
+            out.push((label, start, end));
+        }
+        out
+    }
+
+    /// Every period to draw, before [`MAX_CALENDAR_DAYS`] is applied.
+    fn all_periods(&self) -> Vec<PeriodTriple> {
         if let Some(ref ps) = self.periods {
             return ps.iter().filter_map(|p| resolve_period(p).ok()).collect();
         }
@@ -502,6 +581,15 @@ impl CalendarPlot {
 
 /// Compact alias for the resolved period tuple used internally.
 pub(crate) type PeriodTriple = (String, (i32, u32, u32), (i32, u32, u32));
+
+/// Days from a period's start to its end, both included.
+fn period_days(p: &PeriodTriple) -> u64 {
+    u64::from(days_between(p.1, p.2)) + 1
+}
+
+fn too_many_days(days: u64) -> String {
+    format!("calendar periods cover {days} days, over the limit of {MAX_CALENDAR_DAYS}")
+}
 
 /// Parse a period's dates and check that it does not end before it starts.
 fn resolve_period(p: &CalendarPeriod) -> Result<PeriodTriple, String> {

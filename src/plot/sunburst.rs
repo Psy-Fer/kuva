@@ -199,30 +199,17 @@ impl SunburstPlot {
 
     /// Count all nodes for `estimated_primitives`.
     pub(crate) fn node_count(&self) -> usize {
-        fn count(nodes: &[TreemapNode]) -> usize {
-            nodes.iter().map(|n| 1 + count(&n.children)).sum()
-        }
-        count(&self.roots)
+        crate::plot::treemap::count_nodes(&self.roots)
     }
 
-    /// Maximum tree depth (root = 0).
+    /// Maximum tree depth (root = 0), found with a heap stack.
     pub(crate) fn max_tree_depth(&self) -> usize {
-        fn depth(nodes: &[TreemapNode], d: usize) -> usize {
-            nodes
-                .iter()
-                .map(|n| {
-                    if n.children.is_empty() {
-                        d
-                    } else {
-                        depth(&n.children, d + 1)
-                    }
-                })
-                .max()
-                .unwrap_or(d)
+        let mut stack: Vec<(&TreemapNode, usize)> = self.roots.iter().map(|n| (n, 0)).collect();
+        let mut max = 0;
+        while let Some((node, depth)) = stack.pop() {
+            max = max.max(depth);
+            stack.extend(node.children.iter().map(|c| (c, depth + 1)));
         }
-        if self.roots.is_empty() {
-            return 0;
-        }
-        depth(&self.roots, 0)
+        max
     }
 }

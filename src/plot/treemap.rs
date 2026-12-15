@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 /// Re-export the shared `ColorMap` type from the histogram2d module.
 pub use crate::plot::histogram2d::ColorMap;
 
@@ -37,7 +39,12 @@ pub enum TreemapLayout {
 /// `value` may be `0.0` (the default) for inner nodes — the renderer will
 /// auto-sum it from the node's `children`.  Set `value` explicitly when you
 /// want to override the auto-sum (e.g. to reserve extra whitespace).
-#[derive(Debug, Clone)]
+///
+/// Cloning, dropping and rendering walk the tree with a heap stack, so a very
+/// deep tree can't overflow the thread's stack. `Debug` formatting is still
+/// recursive. Because `TreemapNode` implements `Drop`, its fields can't be
+/// moved out by destructuring; use `std::mem::take` on them instead.
+#[derive(Debug)]
 pub struct TreemapNode {
     /// Display label for the node.
     pub label: String,
@@ -97,18 +104,122 @@ impl TreemapNode {
             color: Some(color.into()),
         }
     }
+}
 
-    /// The effective value used for area calculations.
-    ///
-    /// If this node has children and `value == 0.0`, the effective value is the
-    /// recursive sum of the children's effective values.  Otherwise `value.max(0.0)`.
-    pub(crate) fn resolved_value(&self) -> f64 {
-        if !self.children.is_empty() && self.value == 0.0 {
-            self.children.iter().map(|c| c.resolved_value()).sum()
-        } else {
-            self.value.max(0.0)
+impl Drop for TreemapNode {
+    // The derived drop recursed once per level. Moving the children onto a
+    // heap stack means each node is dropped with no children left.
+    fn drop(&mut self) {
+        let mut stack = std::mem::take(&mut self.children);
+        while let Some(mut node) = stack.pop() {
+            stack.append(&mut node.children);
         }
     }
+}
+
+impl Clone for TreemapNode {
+    // The derived clone recursed once per level. This copies the nodes in
+    // pre-order into a flat list, then moves each one into its parent,
+    // last first, so every node is complete before it is moved.
+    fn clone(&self) -> Self {
+        let mut flat: Vec<(Option<TreemapNode>, usize)> = Vec::new();
+        let mut stack: Vec<(&TreemapNode, usize)> = vec![(self, usize::MAX)];
+        while let Some((node, parent)) = stack.pop() {
+            let index = flat.len();
+            flat.push((
+                Some(TreemapNode {
+                    label: node.label.clone(),
+                    value: node.value,
+                    children: Vec::with_capacity(node.children.len()),
+                    color: node.color.clone(),
+                }),
+                parent,
+            ));
+            stack.extend(node.children.iter().rev().map(|c| (c, index)));
+        }
+        // Walking backwards appends each parent's children last to first.
+        for index in (1..flat.len()).rev() {
+            let (node, parent) = &mut flat[index];
+            let mut node = node.take().expect("each node is moved once");
+            node.children.reverse();
+            let parent = *parent;
+            flat[parent]
+                .0
+                .as_mut()
+                .expect("parents come before their children")
+                .children
+                .push(node);
+        }
+        let mut root = flat[0].0.take().expect("the root is moved last");
+        root.children.reverse();
+        root
+    }
+}
+
+/// The effective value of every node in a forest of [`TreemapNode`]s, found in
+/// one pass with a heap stack.
+///
+/// A node with children and `value == 0.0` takes the sum of its children's
+/// effective values; any other node takes `value.max(0.0)`. Nodes are keyed by
+/// address, so the table is only valid while the tree is borrowed.
+pub(crate) struct TreemapValues(HashMap<*const TreemapNode, f64>);
+
+impl TreemapValues {
+    pub(crate) fn new(roots: &[TreemapNode]) -> Self {
+        let mut values = HashMap::new();
+        // (node, children done): a node is pushed again after its children.
+        let mut stack: Vec<(&TreemapNode, bool)> = roots.iter().map(|n| (n, false)).collect();
+        while let Some((node, children_done)) = stack.pop() {
+            if node.children.is_empty() || node.value != 0.0 {
+                values.insert(node as *const TreemapNode, node.value.max(0.0));
+                // An explicit value overrides the children, but they can
+                // still be drawn, so they need values too.
+                stack.extend(node.children.iter().map(|c| (c, false)));
+            } else if children_done {
+                let sum = node
+                    .children
+                    .iter()
+                    .map(|c| values[&(c as *const TreemapNode)])
+                    .sum();
+                values.insert(node as *const TreemapNode, sum);
+            } else {
+                stack.push((node, true));
+                stack.extend(node.children.iter().map(|c| (c, false)));
+            }
+        }
+        TreemapValues(values)
+    }
+
+    /// The effective value of `node`, which must be in the forest this table
+    /// was built from.
+    pub(crate) fn get(&self, node: &TreemapNode) -> f64 {
+        self.0[&(node as *const TreemapNode)]
+    }
+}
+
+/// Count the nodes in a forest with a heap stack.
+pub(crate) fn count_nodes(roots: &[TreemapNode]) -> usize {
+    let mut stack: Vec<&TreemapNode> = roots.iter().collect();
+    let mut count = 0;
+    while let Some(node) = stack.pop() {
+        count += 1;
+        stack.extend(&node.children);
+    }
+    count
+}
+
+/// Leaf values in depth-first order, left to right, with a heap stack.
+pub(crate) fn leaf_values(roots: &[TreemapNode]) -> Vec<f64> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&TreemapNode> = roots.iter().rev().collect();
+    while let Some(node) = stack.pop() {
+        if node.children.is_empty() {
+            out.push(node.value.max(0.0));
+        } else {
+            stack.extend(node.children.iter().rev());
+        }
+    }
+    out
 }
 
 /// Builder for a treemap plot.
@@ -350,9 +461,6 @@ impl TreemapPlot {
 
     /// Count total number of nodes (for `estimated_primitives`).
     pub(crate) fn node_count(&self) -> usize {
-        fn count(nodes: &[TreemapNode]) -> usize {
-            nodes.iter().map(|n| 1 + count(&n.children)).sum()
-        }
-        count(&self.roots)
+        count_nodes(&self.roots)
     }
 }

@@ -1,5 +1,9 @@
 pub use crate::plot::colormap::ColorMap;
 
+/// Most cells a 2D histogram grid may have (`bins_x × bins_y`). See
+/// [`Histogram2D::with_data`] for how larger bin counts are reduced.
+pub const MAX_CELLS: usize = 1_000_000;
+
 /// Builder for a 2D histogram (density map).
 ///
 /// A 2D histogram bins scatter points `(x, y)` into a rectangular grid and
@@ -104,7 +108,10 @@ impl Histogram2D {
     /// - `x_range` / `y_range` — axis extents `(min, max)`. Points outside
     ///   these bounds are silently discarded. Start at `0.0` to keep bin-index
     ///   and layout coordinates aligned.
-    /// - `bins_x` / `bins_y` — number of columns / rows in the grid.
+    /// - `bins_x` / `bins_y` — number of columns / rows in the grid. A count
+    ///   of 0 is used as 1. The grid has at most [`MAX_CELLS`] (1,000,000)
+    ///   cells: `bins_x` is limited to that, then `bins_y` to
+    ///   `MAX_CELLS / bins_x`.
     ///
     /// ```rust,no_run
     /// use kuva::plot::Histogram2D;
@@ -121,6 +128,8 @@ impl Histogram2D {
         bins_x: usize,
         bins_y: usize,
     ) -> Self {
+        let bins_x = bins_x.clamp(1, MAX_CELLS);
+        let bins_y = bins_y.clamp(1, MAX_CELLS / bins_x);
         let mut bins = vec![vec![0usize; bins_x]; bins_y];
 
         let x_bin_width = (x_range.1 - x_range.0) / bins_x as f64;

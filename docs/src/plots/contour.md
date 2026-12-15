@@ -183,7 +183,7 @@ Contour plot from scattered (x, y, z) triplets.
 | `--x <COL>` | `0` | X column |
 | `--y <COL>` | `1` | Y column |
 | `--z <COL>` | `2` | Scalar value column |
-| `--levels <N>` | `8` | Number of contour levels |
+| `--levels <N>` | `8` | Number of contour levels (1 to 1,000) |
 | `--filled` | off | Fill between contour levels |
 | `--colormap <NAME>` | `viridis` | Color map (filled mode) |
 | `--line-color <CSS>` | — | Line color (unfilled mode) |

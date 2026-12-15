@@ -56,7 +56,7 @@ pub fn run(args: UpSetArgs) -> Result<(), String> {
 
     // Set names from header or generate defaults.
     let set_names: Vec<String> = if let Some(ref hdr) = table.header {
-        hdr.clone()
+        hdr.to_vec()
     } else {
         (0..ncols).map(|i| format!("Set_{i}")).collect()
     };

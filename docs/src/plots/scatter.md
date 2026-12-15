@@ -244,7 +244,7 @@ Available variants: `Circle` (default), `Square`, `Triangle` (up), `TriangleDown
 
 ## Bubble plot
 
-Encode a third dimension through point area using `.with_sizes()`. Values are point radii in pixels.
+Encode a third dimension through point area using `.with_sizes()`. Values are point radii in pixels. A negative (or NaN) radius draws no marker in SVG or PNG output.
 
 ```rust,no_run
 use kuva::plot::scatter::ScatterPlot;

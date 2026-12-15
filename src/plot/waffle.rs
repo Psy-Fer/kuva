@@ -1,3 +1,9 @@
+/// Most cells a waffle grid may have (`rows × cols`). Each cell is one scene
+/// element, so a larger grid is not drawn: the renderer adds a
+/// `waffle.too_many_cells` warning instead. The legend still lists the
+/// categories, with zero cells each.
+pub const MAX_WAFFLE_CELLS: usize = 1_000_000;
+
 /// Determines the direction cells are filled across the grid.
 ///
 /// The default is [`RowMajorTopLeft`](FillOrder::RowMajorTopLeft), which fills
@@ -275,8 +281,45 @@ impl WafflePlot {
         self
     }
 
-    /// Total number of cells in the grid (`rows × cols`).
+    /// Total number of cells in the grid (`rows × cols`), or `usize::MAX`
+    /// when the product does not fit.
     pub fn total_cells(&self) -> usize {
-        self.rows * self.cols
+        self.rows.saturating_mul(self.cols)
+    }
+
+    /// The cell count when the grid can be drawn: at least one cell and at
+    /// most [`MAX_WAFFLE_CELLS`].
+    pub(crate) fn drawable_cells(&self) -> Option<usize> {
+        self.rows
+            .checked_mul(self.cols)
+            .filter(|&n| n > 0 && n <= MAX_WAFFLE_CELLS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WafflePlot, MAX_WAFFLE_CELLS};
+
+    fn cells(rows: usize, cols: usize) -> Option<usize> {
+        let mut w = WafflePlot::new();
+        // Set the fields directly: the builders turn 0 into 1.
+        w.rows = rows;
+        w.cols = cols;
+        w.drawable_cells()
+    }
+
+    #[test]
+    fn drawable_cells_stops_at_the_limit() {
+        assert_eq!(MAX_WAFFLE_CELLS, 1000 * 1000);
+        assert_eq!(cells(1000, 1000), Some(MAX_WAFFLE_CELLS));
+        assert_eq!(cells(1, MAX_WAFFLE_CELLS), Some(MAX_WAFFLE_CELLS));
+        assert_eq!(cells(1000, 1001), None);
+        assert_eq!(cells(usize::MAX, 2), None);
+        assert_eq!(cells(0, 5), None);
+        assert_eq!(cells(10, 10), Some(100));
+        assert_eq!(
+            WafflePlot::new().with_grid(usize::MAX, 2).total_cells(),
+            usize::MAX
+        );
     }
 }

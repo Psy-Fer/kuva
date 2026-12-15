@@ -10,6 +10,8 @@ A stacked area chart places multiple series on top of each other so the reader c
 
 Set the x values with `.with_x()`, then add series one at a time with `.with_series()`. Call `.with_color()` and `.with_legend()` immediately after each series to configure it — these methods always operate on the **most recently added** series.
 
+The `i`th value of every series is drawn at `x[i]`. A series shorter than `x` counts as 0 past its end: its band closes at the first `x` past its last value and is not drawn further, so its stroke line stops there too. Values past the end of `x` are ignored.
+
 ```rust,no_run
 use kuva::plot::StackedAreaPlot;
 use kuva::backend::svg::SvgBackend;

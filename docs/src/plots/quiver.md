@@ -4,6 +4,8 @@ A quiver plot visualises a 2-D vector field as a grid of arrows. Each arrow has 
 
 **Import path:** `kuva::plot::quiver::QuiverPlot`
 
+Arrows with a NaN or infinite value are skipped when added. Magnitudes and arrow endpoints of very large finite vectors saturate at `f64::MAX`, and arrows reaching far outside the plot are drawn off the canvas and clipped.
+
 ---
 
 ## Basic usage

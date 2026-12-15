@@ -319,12 +319,16 @@ impl JointPlot {
         self.marginal_gap = g;
         self
     }
-    /// Set the number of histogram bins. Default `20`.
+    /// Set the number of histogram bins. Default `20`. At most
+    /// [`MAX_BINS`](crate::plot::histogram::MAX_BINS) (10,000) are drawn; a
+    /// larger count adds a `count.capped` warning.
     pub fn with_bins(mut self, n: usize) -> Self {
         self.bins = n;
         self
     }
     /// Set the KDE bandwidth (`None` = Silverman's rule of thumb).
+    /// A bandwidth that is not finite and above zero is ignored, and the
+    /// automatic bandwidth is used instead.
     pub fn with_bandwidth(mut self, bw: f64) -> Self {
         self.bandwidth = Some(bw);
         self

@@ -40,13 +40,20 @@ mod bundled;
 pub(crate) use bundled::*;
 
 #[cfg(feature = "custom_fonts")]
+mod cff;
+#[cfg(feature = "custom_fonts")]
+pub use cff::MAX_CHARSTRING_STEPS;
+#[cfg(feature = "custom_fonts")]
 mod registry;
 #[cfg(feature = "custom_fonts")]
 pub use registry::{
     family_styles, register_font_bytes, register_font_file, register_fonts_dir, registered_fonts,
-    DirReport, FamilyStyles, FontError, FontInfo, MAX_COLLECTION_FACES, MAX_FAMILY_NAME_CHARS,
+    DirReport, FamilyStyles, FontError, FontInfo, MAX_CMAP_LOOKUPS, MAX_COLLECTION_FACES,
+    MAX_FACE_POINTS, MAX_FAMILY_NAME_CHARS, MAX_FONT_FILE_BYTES, MAX_GLYPH_CHECK_STEPS,
+    MAX_GLYPH_COMPONENTS, MAX_GLYPH_POINTS, MAX_KERN_PAIRS, MAX_NAME_RECORDS,
+    MAX_NAME_RECORD_BYTES,
 };
 #[cfg(all(feature = "custom_fonts", feature = "pdf"))]
-pub(crate) use registry::{generation, registered_sources, FontSource};
+pub(crate) use registry::{generation, registered_sources};
 #[cfg(feature = "custom_fonts")]
 pub(crate) use registry::{match_face, Face};

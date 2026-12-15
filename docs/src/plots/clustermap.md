@@ -2,7 +2,7 @@
 
 A clustermap combines a heatmap with hierarchical clustering dendrograms for both rows and columns. Unlike composing a `Heatmap` and `PhyloTree` manually in a `Figure`, `Clustermap` computes both in the same renderer and guarantees **pixel-perfect alignment** between dendrogram leaves and heatmap cell centres.
 
-Rows and columns are clustered automatically via UPGMA (Euclidean distance) unless clustering is disabled or a pre-built `PhyloTree` is supplied.
+Rows and columns are clustered automatically via UPGMA (Euclidean distance) unless clustering is disabled or a pre-built `PhyloTree` is supplied. UPGMA's time grows with the cube of the number of items, so an axis with more than 2,000 rows or columns (`kuva::plot::clustermap::MAX_CLUSTER_LEAVES`) is not clustered: it keeps its data order with no dendrogram, and rendering adds a `clustermap.not_clustered` warning (see [Limits and Warnings](../reference/warnings.md)). A supplied tree is used whatever its size.
 
 With clustering off it is also the place for **annotated heatmaps** (see [A large annotated table](#a-large-annotated-table) for a full worked example) (a "complex heatmap", or pheatmap with `annotation_row`/`annotation_col`): a large labelled matrix with metadata strips along the rows and columns, a legend that names every category, and optionally **categorical cells** such as genotype calls.
 
@@ -262,7 +262,7 @@ let cm = Clustermap::new()
 
 ## Pre-supplied trees
 
-Supply a `PhyloTree` directly with `.with_row_tree()` or `.with_col_tree()` to use a custom topology instead of auto-clustering. The tree's leaf labels must match the row (or column) labels set via `.with_row_labels()` / `.with_col_labels()`.
+Supply a `PhyloTree` directly with `.with_row_tree()` or `.with_col_tree()` to use a custom topology instead of auto-clustering. The tree's leaf labels must match the row (or column) labels set via `.with_row_labels()` / `.with_col_labels()`. A tree built by hand through the public fields is trimmed the same way the phylo renderer trims it: child ids outside `nodes`, children already reached and edges back up the tree are dropped. Only the rows and columns whose labels appear on a leaf of the trimmed tree are drawn, each once, at its first leaf. When some leaves match no label, or repeat one, the dendrogram would no longer line up with the cells, so it is not drawn and rendering adds a `clustermap.tree_mismatch` warning (see [Limits and Warnings](../reference/warnings.md)).
 
 ```rust,no_run
 # use kuva::prelude::*;

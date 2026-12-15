@@ -73,12 +73,14 @@ pub struct BaseArgs {
     #[arg(long, requires = "terminal", help_heading = "Terminal")]
     pub term_bg: Option<String>,
 
-    /// Override terminal width in columns (default: $COLUMNS or 80).
-    #[arg(long, requires = "terminal", help_heading = "Terminal")]
+    /// Override terminal width in columns, 1 to 2000 (default: $COLUMNS or 80, at most 2000).
+    #[arg(long, requires = "terminal", help_heading = "Terminal",
+          value_parser = clap::value_parser!(u16).range(1..=kuva::backend::terminal::MAX_TERM_COLS as i64))]
     pub term_width: Option<u16>,
 
-    /// Override terminal height in rows (default: $LINES or 24).
-    #[arg(long, requires = "terminal", help_heading = "Terminal")]
+    /// Override terminal height in rows, 1 to 1000 (default: $LINES or 24, at most 1000).
+    #[arg(long, requires = "terminal", help_heading = "Terminal",
+          value_parser = clap::value_parser!(u16).range(1..=kuva::backend::terminal::MAX_TERM_ROWS as i64))]
     pub term_height: Option<u16>,
 
     /// Uniform scale factor for all plot chrome: fonts, margins, tick marks, legend geometry.
@@ -274,12 +276,12 @@ pub struct AxisArgs {
 
     /// Tick label format for the X axis.
     /// auto (default), int, sci, percent, or fixed:N (e.g. fixed:2 → "3.14").
-    #[arg(long, value_name = "FORMAT")]
+    #[arg(long, value_name = "FORMAT", value_parser = check_tick_format)]
     pub x_tick_format: Option<String>,
 
     /// Tick label format for the Y axis.
     /// auto (default), int, sci, percent, or fixed:N (e.g. fixed:2 → "3.14").
-    #[arg(long, value_name = "FORMAT")]
+    #[arg(long, value_name = "FORMAT", value_parser = check_tick_format)]
     pub y_tick_format: Option<String>,
 
     /// How to handle overlapping x-axis tick labels: allow (default), thin, stagger.
@@ -434,7 +436,7 @@ pub struct Y2AxisArgs {
 
     /// Tick label format for the secondary Y axis.
     /// auto (default), int, sci, percent, or fixed:N (e.g. fixed:2 → "3.14").
-    #[arg(long, value_name = "FORMAT")]
+    #[arg(long, value_name = "FORMAT", value_parser = check_tick_format)]
     pub y2_tick_format: Option<String>,
 }
 
@@ -1282,6 +1284,34 @@ fn parse_label_overlap(s: &str) -> Option<AxisLabelOverlap> {
         "stagger" => Some(AxisLabelOverlap::Stagger),
         _ => None,
     }
+}
+
+/// Parse a count flag that has to be a whole number from `MIN` to `MAX`. The
+/// count flags (bins, levels, bands, grid lines) size loops and allocations, so
+/// a huge value is refused here, before anything is read or drawn.
+pub(crate) fn count_in<const MIN: usize, const MAX: usize>(s: &str) -> Result<usize, String> {
+    match s.parse::<usize>() {
+        Ok(n) if (MIN..=MAX).contains(&n) => Ok(n),
+        _ => Err(format!("must be a whole number from {MIN} to {MAX}")),
+    }
+}
+
+/// Reject a `fixed:N` tick format whose N isn't a whole number from 0 to
+/// `MAX_FIXED_DECIMALS`, before anything is read or drawn. Other values pass
+/// through unchanged; `parse_tick_format` ignores ones it doesn't know.
+fn check_tick_format(s: &str) -> Result<String, String> {
+    use kuva::render::layout::MAX_FIXED_DECIMALS;
+    if let Some(n) = s.strip_prefix("fixed:") {
+        match n.parse::<usize>() {
+            Ok(n) if n <= MAX_FIXED_DECIMALS => {}
+            _ => {
+                return Err(format!(
+                    "fixed:N needs N to be a whole number from 0 to {MAX_FIXED_DECIMALS}"
+                ))
+            }
+        }
+    }
+    Ok(s.to_string())
 }
 
 /// Parse a tick format string from the CLI.

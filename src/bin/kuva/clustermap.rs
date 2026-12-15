@@ -218,7 +218,7 @@ pub fn run(args: ClustermapArgs) -> Result<(), String> {
     // rows are padded with missing cells (an empty value is missing); a row
     // longer than the header is an error rather than silently cut.
     let longest = table.rows.iter().map(Vec::len).max().unwrap_or(0);
-    let ncols = table.header.as_ref().map_or(longest, Vec::len);
+    let ncols = table.header.as_ref().map_or(longest, |h| h.len());
     if let Some(i) = table.rows.iter().position(|r| r.len() > ncols) {
         return Err(format!(
             "data row {} has {} fields but the header has {ncols}",
