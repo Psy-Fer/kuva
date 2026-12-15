@@ -306,3 +306,51 @@ fn brick_values_without_template_entry_contrast_with_grey_brick() {
     assert_eq!(text_fill_for(&svg, "X").as_deref(), Some("#000000"));
     assert_eq!(text_fill_for(&svg, "Q").as_deref(), Some("#000000"));
 }
+
+#[test]
+fn bw_mode_labels_contrast_with_the_grey_actually_drawn() {
+    // In bw mode bricks and funnel connectors are drawn in the bw greys, not
+    // their colours. The labels picked their colour from the original colour,
+    // so red `T` bricks (light enough for black text) drawn near-black
+    // (#181818) got black text.
+    let brick = || {
+        BrickPlot::new()
+            .with_sequences(["ACGT"])
+            .with_names(["read"])
+            .with_template(kuva::plot::brick::BrickTemplate::new().dna().template)
+            .with_values()
+    };
+    let render = |plot: Plot, bw: bool| {
+        let plots = vec![plot];
+        let mut layout = Layout::auto_from_plots(&plots);
+        if bw {
+            layout = layout.with_bw_mode();
+        }
+        SvgBackend.render_scene(&render_multiple(plots, layout))
+    };
+    let colour = render(Plot::Brick(brick()), false);
+    assert_eq!(text_fill_for(&colour, "T").as_deref(), Some("#000000"));
+    assert_eq!(text_fill_for(&colour, "C").as_deref(), Some("#ffffff"));
+    // Sorted template keys give A, C, G, T the bw greys #f0f0f0, #383838,
+    // #b0b0b0 and #181818.
+    let bw = render(Plot::Brick(brick()), true);
+    assert_eq!(text_fill_for(&bw, "A").as_deref(), Some("#000000"));
+    assert_eq!(text_fill_for(&bw, "C").as_deref(), Some("#ffffff"));
+    assert_eq!(text_fill_for(&bw, "G").as_deref(), Some("#000000"));
+    assert_eq!(text_fill_for(&bw, "T").as_deref(), Some("#ffffff"));
+
+    // Funnel: the second connector is drawn in #383838 in bw mode, while its
+    // colour (bright yellow) would ask for black text.
+    let funnel = FunnelPlot::new()
+        .with_stage_color("Top", 100.0, "#fde725")
+        .with_stage_color("Mid", 50.0, "#fde725")
+        .with_stage_color("Low", 20.0, "#fde725")
+        .with_stage_gap(18.0)
+        .with_connector_opacity(1.0)
+        .with_show_conversion(true);
+    let colour = render(Plot::Funnel(funnel.clone()), false);
+    assert_eq!(text_fill_for(&colour, "40.0%").as_deref(), Some("#000000"));
+    let bw = render(Plot::Funnel(funnel), true);
+    assert_eq!(text_fill_for(&bw, "50.0%").as_deref(), Some("#000000"));
+    assert_eq!(text_fill_for(&bw, "40.0%").as_deref(), Some("#ffffff"));
+}
