@@ -113,6 +113,9 @@ impl MetricColumn {
     /// Resolve the effective (min, max) range. Returns `None` if there are no finite
     /// values and no explicit bounds (the column can't be coloured).
     fn range(&self) -> Option<(f64, f64)> {
+        if let (Some(lo), Some(hi)) = (self.vmin, self.vmax) {
+            return Some((lo, hi));
+        }
         let auto = self
             .values
             .iter()
@@ -129,14 +132,15 @@ impl MetricColumn {
         }
     }
 
-    /// Normalise row `i`'s value to `[0, 1]`. `None` if the value is missing/non-finite
+    /// Normalise row `i`'s value to `[0, 1]` within `range`, the column's [`range`](Self::range),
+    /// which the caller computes once per column. `None` if the value is missing/non-finite
     /// or the column has no range. A degenerate range (min == max) maps to `0.5`.
-    fn normalized(&self, i: usize) -> Option<f64> {
+    fn normalized(&self, i: usize, range: Option<(f64, f64)>) -> Option<f64> {
         let v = (*self.values.get(i)?)?;
         if !v.is_finite() {
             return None;
         }
-        let (lo, hi) = self.range()?;
+        let (lo, hi) = range?;
         if hi <= lo {
             return Some(0.5);
         }
@@ -641,9 +645,12 @@ impl BrickPopPlot {
         let box_bg = Color::Css(self.theme.background.as_str().into());
         for (c, metric) in self.metrics.iter().enumerate() {
             let cx = heat_x + c as f64 * heat_col_w + HEAT_CELL_GAP / 2.0;
+            // One pass over the values per column; finding the range per row would make
+            // colouring a column quadratic in its length.
+            let range = metric.range();
             for i in 0..n {
                 let y = row_center(i) - cell_h / 2.0;
-                match (metric.normalized(i), value_mode) {
+                match (metric.normalized(i, range), value_mode) {
                     (Some(t), true) => {
                         // Heat on the border, value in the box.
                         let heat = Color::Css(metric.colormap.map(t).into());

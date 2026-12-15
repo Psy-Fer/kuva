@@ -148,6 +148,28 @@ fn minor_grid_lines(svg: &str) -> (usize, usize) {
     counts
 }
 
+/// Major grid lines (default `#cccccc` at `stroke-width="1"`) as (vertical, horizontal) counts.
+fn major_grid_lines(svg: &str) -> (usize, usize) {
+    let attr = |tag: &str, name: &str| -> f64 {
+        let key = format!("{name}=\"");
+        let start = tag.find(&key).unwrap() + key.len();
+        tag[start..].split('"').next().unwrap().parse().unwrap()
+    };
+    let mut counts = (0, 0);
+    for tag in svg.split("<line").skip(1) {
+        let tag = tag.split('>').next().unwrap();
+        if !tag.contains("stroke=\"#cccccc\"") || !tag.contains("stroke-width=\"1\"") {
+            continue;
+        }
+        if attr(tag, "x1") == attr(tag, "x2") {
+            counts.0 += 1;
+        } else if attr(tag, "y1") == attr(tag, "y2") {
+            counts.1 += 1;
+        }
+    }
+    counts
+}
+
 /// #142: minor ticks (and so minor grid lines) on one axis only, and an axis's
 /// own count overriding the shared one.
 #[test]
@@ -613,4 +635,344 @@ fn test_axis_range_natural_overshoot_is_unaffected() {
     let computed = ComputedLayout::from_layout(&layout);
 
     assert_eq!(computed.x_range, (0.0, 17.5));
+}
+
+#[test]
+fn test_categorical_minor_ticks_and_grid_vertical_and_horizontal() {
+    use kuva::plot::BarPlot;
+
+    // Vertical categorical bar plot: Y minor ticks and Y minor gridlines render;
+    // X (categorical) gets no minor gridlines.
+    let make_v = || {
+        vec![Plot::Bar(BarPlot::new().with_bars(vec![
+            ("A", 10.0),
+            ("B", 20.0),
+            ("C", 15.0),
+        ]))]
+    };
+    let v_base_plots = make_v();
+    let v_base_layout = Layout::auto_from_plots(&v_base_plots);
+    let v_base = SvgBackend.render_scene(&render_multiple(v_base_plots, v_base_layout));
+    let v_minor_plots = make_v();
+    let v_minor_layout = Layout::auto_from_plots(&v_minor_plots)
+        .with_y_minor_ticks(5)
+        .with_show_minor_grid(true);
+    let v_minor = SvgBackend.render_scene(&render_multiple(v_minor_plots, v_minor_layout));
+    let (v_vert, v_horiz) = minor_grid_lines(&v_minor);
+    assert_eq!(v_vert, 0, "vertical bar must not draw X minor gridlines");
+    assert!(v_horiz > 0, "vertical bar must draw Y minor gridlines");
+    assert!(
+        v_minor.matches("<line ").count() > v_base.matches("<line ").count() + v_horiz,
+        "vertical bar must also draw Y minor tick marks"
+    );
+
+    // Horizontal categorical bar plot: X minor ticks and X minor gridlines render;
+    // Y (categorical) must not draw fractional-index minor gridlines even with with_minor_ticks(5).
+    let make_h = || {
+        vec![Plot::Bar(
+            BarPlot::new()
+                .with_bars(vec![("A", 10.0), ("B", 20.0), ("C", 15.0)])
+                .with_horizontal(true),
+        )]
+    };
+    let h_base_plots = make_h();
+    let h_base_layout = Layout::auto_from_plots(&h_base_plots);
+    let h_base = SvgBackend.render_scene(&render_multiple(h_base_plots, h_base_layout));
+    let h_minor_plots = make_h();
+    let h_minor_layout = Layout::auto_from_plots(&h_minor_plots)
+        .with_minor_ticks(5)
+        .with_show_minor_grid(true);
+    let h_minor = SvgBackend.render_scene(&render_multiple(h_minor_plots, h_minor_layout));
+    let (h_vert, h_horiz) = minor_grid_lines(&h_minor);
+    assert!(h_vert > 0, "horizontal bar must draw X minor gridlines");
+    assert_eq!(
+        h_horiz, 0,
+        "horizontal bar must not draw Y minor gridlines on categorical axis"
+    );
+    assert!(
+        h_minor.matches("<line ").count() > h_base.matches("<line ").count() + h_vert,
+        "horizontal bar must also draw X minor tick marks"
+    );
+
+    // Horizontal categorical plots must also draw major vertical gridlines
+    // (no blank gaps at major ticks when show_grid + show_minor_grid are active).
+    let (h_maj_vert, h_maj_horiz) = major_grid_lines(&h_base);
+    assert!(
+        h_maj_vert > 0,
+        "horizontal bar must draw major vertical gridlines on its numeric X axis"
+    );
+    assert_eq!(
+        h_maj_horiz, 0,
+        "horizontal bar must not draw major horizontal gridlines on categorical Y axis"
+    );
+
+    // Non-bar categorical plot (BoxPlot, vertical + horizontal) gets the same treatment.
+    use kuva::plot::BoxPlot;
+    let box_plots = vec![Plot::Box(
+        BoxPlot::new()
+            .with_group("Ctrl", vec![1.0, 2.0, 3.0, 4.0, 5.0])
+            .with_group("Treat", vec![2.0, 4.0, 6.0, 8.0, 10.0])
+            .with_horizontal(true),
+    )];
+    let box_layout = Layout::auto_from_plots(&box_plots)
+        .with_minor_ticks(5)
+        .with_show_minor_grid(true);
+    let box_svg = SvgBackend.render_scene(&render_multiple(box_plots, box_layout));
+    let (b_min_v, b_min_h) = minor_grid_lines(&box_svg);
+    let (b_maj_v, b_maj_h) = major_grid_lines(&box_svg);
+    assert!(
+        b_maj_v > 0 && b_min_v > 0,
+        "horizontal box needs major+minor X grid"
+    );
+    assert_eq!(
+        (b_maj_h, b_min_h),
+        (0, 0),
+        "horizontal box must not draw Y gridlines"
+    );
+}
+
+#[test]
+fn test_log_axis_margins_measure_explicit_ticks_and_custom_format() {
+    use kuva::render::layout::TickFormat;
+    use std::sync::Arc;
+
+    let base_y =
+        ComputedLayout::from_layout(&Layout::new((1.0, 10.0), (10.0, 20000.0)).with_log_y());
+    let custom_y = ComputedLayout::from_layout(
+        &Layout::new((1.0, 10.0), (10.0, 20000.0))
+            .with_log_y()
+            .with_y_tick_values([20.0, 100.0, 20000.0])
+            .with_y_tick_format(TickFormat::Custom(Arc::new(|v| format!("{v:.0} Hz")))),
+    );
+    assert!(
+        custom_y.margin_left > base_y.margin_left + 10.0,
+        "log y left margin should widen for custom formatted explicit ticks: {} vs {}",
+        custom_y.margin_left,
+        base_y.margin_left
+    );
+
+    let base_x =
+        ComputedLayout::from_layout(&Layout::new((10.0, 20000.0), (0.0, 10.0)).with_log_x());
+    let custom_x = ComputedLayout::from_layout(
+        &Layout::new((10.0, 20000.0), (0.0, 10.0))
+            .with_log_x()
+            .with_x_tick_values([20.0, 100.0, 20000.0])
+            .with_x_tick_format(TickFormat::Custom(Arc::new(|v| format!("{v:.0} Hz")))),
+    );
+    assert!(
+        custom_x.margin_right > base_x.margin_right + 5.0,
+        "log x right margin should widen for custom formatted explicit ticks: {} vs {}",
+        custom_x.margin_right,
+        base_x.margin_right
+    );
+}
+
+/// The y2 margin is measured from the labels the y2 axis draws: log ticks on a
+/// log y2 axis, and the `y2_axis_min`/`y2_axis_max` limits when set.
+#[test]
+fn y2_margin_measures_log_ticks_and_axis_limits() {
+    use kuva::render::layout::TickFormat;
+    use std::sync::Arc;
+
+    let twin = || Layout::new((1.0, 10.0), (0.0, 10.0)).with_y2_range(1.0, 1000.0);
+
+    // Only the log ticks 10 and 100 get a long label; linear ticks over
+    // 1..1000 never land on them, so measuring linear ticks misses it.
+    let decade_label = || {
+        TickFormat::Custom(Arc::new(|v: f64| {
+            if v == 10.0 || v == 100.0 {
+                "a long decade label".to_string()
+            } else {
+                "x".to_string()
+            }
+        }))
+    };
+    let linear = ComputedLayout::from_layout(&twin().with_y2_tick_format(decade_label()));
+    let log =
+        ComputedLayout::from_layout(&twin().with_log_y2().with_y2_tick_format(decade_label()));
+    assert!(
+        log.margin_right > linear.margin_right + 30.0,
+        "log y2 margin should fit the long decade labels: {} vs {}",
+        log.margin_right,
+        linear.margin_right
+    );
+
+    // An explicit y2_axis_max extends the axis past the data, so its labels widen.
+    let hz = || TickFormat::Custom(Arc::new(|v: f64| format!("{v:.0} Hz")));
+    let data_only = ComputedLayout::from_layout(&twin().with_log_y2().with_y2_tick_format(hz()));
+    let extended = ComputedLayout::from_layout(
+        &twin()
+            .with_log_y2()
+            .with_y2_axis_max(1e6)
+            .with_y2_tick_format(hz()),
+    );
+    assert!(
+        extended.margin_right > data_only.margin_right + 10.0,
+        "y2_axis_max should widen the y2 margin: {} vs {}",
+        extended.margin_right,
+        data_only.margin_right
+    );
+}
+
+/// Brick and horizon plots fill their plot area, so they get no grid even though
+/// a horizontal categorical plot now draws vertical gridlines.
+#[test]
+fn brick_and_horizon_plots_draw_no_grid() {
+    use kuva::plot::{BarPlot, BrickPlot, HorizonPlot};
+
+    let render = |plots: Vec<Plot>| {
+        let layout = Layout::auto_from_plots(&plots);
+        SvgBackend.render_scene(&render_multiple(plots, layout))
+    };
+    let x: Vec<f64> = (0..20).map(|i| i as f64).collect();
+    let y: Vec<f64> = x.iter().map(|&t| (t * 0.5).sin() * 5.0).collect();
+    let horizon = || {
+        vec![Plot::Horizon(HorizonPlot::new().with_series(
+            "CPU",
+            x.clone(),
+            y.clone(),
+        ))]
+    };
+    let brick = || {
+        vec![Plot::Brick(BrickPlot::new().with_strigars(vec![
+            ("CAG:A".to_string(), "5A".to_string()),
+            ("CAG:A".to_string(), "8A".to_string()),
+        ]))]
+    };
+
+    assert_eq!(major_grid_lines(&render(horizon())), (0, 0), "horizon");
+    assert_eq!(major_grid_lines(&render(brick())), (0, 0), "brick");
+
+    // The control: a horizontal bar plot does draw vertical gridlines.
+    let bars = vec![Plot::Bar(
+        BarPlot::new()
+            .with_bars(vec![("A", 10.0), ("B", 20.0)])
+            .with_horizontal(true),
+    )];
+    assert!(major_grid_lines(&render(bars)).0 > 0, "horizontal bar");
+
+    // The grid can still be turned back on.
+    let plots = horizon();
+    let layout = Layout::auto_from_plots(&plots).with_show_grid(true);
+    let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
+    assert!(major_grid_lines(&svg).0 > 0, "horizon with_show_grid(true)");
+}
+
+/// With the major grid off and the minor grid on, minor lines also fill the
+/// major tick positions, so the grid is evenly spaced with no hole at each
+/// major tick. The line on the axis itself is left out, as for major lines.
+#[test]
+fn minor_grid_without_major_grid_has_no_holes() {
+    let layout = || {
+        Layout::new((0.0, 13.0), (0.0, 5.0))
+            .with_x_axis_min(0.0)
+            .with_x_axis_max(10.0)
+            .with_minor_ticks(4)
+            .with_show_minor_grid(true)
+    };
+    let positions = |svg: &str| {
+        let attr = |tag: &str, name: &str| -> f64 {
+            let key = format!("{name}=\"");
+            let start = tag.find(&key).unwrap() + key.len();
+            tag[start..].split('"').next().unwrap().parse().unwrap()
+        };
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        for tag in svg.split("<line").skip(1) {
+            let tag = tag.split('>').next().unwrap();
+            if !tag.contains("stroke=\"#cccccc\"") {
+                continue;
+            }
+            if attr(tag, "x1") == attr(tag, "x2") {
+                xs.push(attr(tag, "x1"));
+            } else {
+                ys.push(attr(tag, "y1"));
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        ys.sort_by(f64::total_cmp);
+        (xs, ys)
+    };
+    let even = |v: &[f64]| {
+        let steps: Vec<f64> = v.windows(2).map(|w| w[1] - w[0]).collect();
+        steps.iter().all(|s| (s - steps[0]).abs() < 0.05)
+    };
+
+    let svg = scatter_svg(layout().with_show_grid(false));
+    common::write_test_output("test_outputs/tick_control_minor_grid_only.svg", &svg).unwrap();
+    let (xs, ys) = positions(&svg);
+    assert!(xs.len() > 4 && even(&xs), "uneven x minor grid: {xs:?}");
+    assert!(ys.len() > 4 && even(&ys), "uneven y minor grid: {ys:?}");
+
+    // With the major grid on, the same positions get lines: major lines at the
+    // major ticks, minor lines between.
+    let (on_xs, on_ys) = positions(&scatter_svg(layout()));
+    assert_eq!((on_xs, on_ys), (xs, ys));
+}
+
+/// `with_x_integer_minor_ticks` changes the minor count so minors land on whole
+/// numbers: the divisor of the major step nearest the requested count.
+#[test]
+fn x_integer_minor_ticks_land_on_whole_numbers() {
+    // Minor gridlines only (major grid off is covered elsewhere): width 0.5.
+    let minor_xs_n = |range: (f64, f64), step: f64, n: u32, integer: bool| -> Vec<f64> {
+        let layout = Layout::new(range, (0.0, 1.0))
+            .with_x_axis_min(range.0)
+            .with_x_axis_max(range.1)
+            .with_x_tick_step(step)
+            .with_x_minor_ticks(n)
+            .with_show_minor_grid(true)
+            .with_x_integer_minor_ticks(integer);
+        let computed = ComputedLayout::from_layout(&layout);
+        let svg = scatter_svg(layout);
+        let (left, right) = (computed.margin_left, computed.width - computed.margin_right);
+        let per_unit = (right - left) / (range.1 - range.0);
+        let mut xs: Vec<f64> = svg
+            .split("<line")
+            .skip(1)
+            .map(|t| t.split('>').next().unwrap())
+            .filter(|t| t.contains("stroke=\"#cccccc\"") && t.contains("stroke-width=\"0.5\""))
+            .filter_map(|t| {
+                let x1 = t
+                    .split("x1=\"")
+                    .nth(1)?
+                    .split('"')
+                    .next()?
+                    .parse::<f64>()
+                    .ok()?;
+                let x2 = t
+                    .split("x2=\"")
+                    .nth(1)?
+                    .split('"')
+                    .next()?
+                    .parse::<f64>()
+                    .ok()?;
+                (x1 == x2).then(|| ((x1 - left) / per_unit * 100.0).round() / 100.0 + range.0)
+            })
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        xs
+    };
+    let minor_xs = |range, step, integer| minor_xs_n(range, step, 4, integer);
+    let whole = |from: i32, to: i32, by: i32, skip: i32| -> Vec<f64> {
+        (from..=to)
+            .step_by(by as usize)
+            .filter(|v| v % skip != 0)
+            .map(f64::from)
+            .collect()
+    };
+
+    // Step 5, 4 requested: off gives 1.25 spacing, on gives every position.
+    let off = minor_xs((0.0, 20.0), 5.0, false);
+    assert_eq!(off.len(), 12, "{off:?}");
+    assert!(off.contains(&1.25), "{off:?}");
+    assert_eq!(minor_xs((0.0, 20.0), 5.0, true), whole(1, 19, 1, 5));
+    // Step 10: 5 sub-intervals (every 2) is nearest to 4.
+    assert_eq!(minor_xs((0.0, 20.0), 10.0, true), whole(2, 18, 2, 10));
+    // Step 50: every 10.
+    assert_eq!(minor_xs((0.0, 100.0), 50.0, true), whole(10, 90, 10, 50));
+    // A step of 1, or one that isn't whole, leaves no room for whole-number minors.
+    assert!(minor_xs((0.0, 5.0), 1.0, true).is_empty());
+    assert!(minor_xs((0.0, 10.0), 2.5, true).is_empty());
+    // Step 4 with 3 requested: 2 and 4 sub-intervals are equally near, the finer wins.
+    assert_eq!(minor_xs_n((0.0, 8.0), 4.0, 3, true), whole(1, 7, 1, 4));
 }

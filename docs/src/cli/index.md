@@ -143,7 +143,7 @@ kuva line data.tsv --x 0 --y 3..                 # column 3 to the last
 kuva box  data.tsv --y "a*"                       # a single glob is a valid multi-column selection
 ```
 
-A single glob or range on its own still routes into the plot's multi-column (grouped/overlaid) path. Globs need a header row; a glob that matches nothing is an error. Ranges are index-based. (For `--value-cols`/`--axes`, which take space-separated values rather than commas, pass each selector as its own value: `--value-cols a1 b*`.)
+A single glob or range on its own still routes into the plot's multi-column (grouped/overlaid) path. Globs need a header row; a glob that matches nothing is an error. Ranges are index-based. Each glob is matched against the header names, and all the globs of one argument together may make at most 33,554,432 (2^25) such comparisons; a longer list of globs over a very wide header is an error. Repeating a selector selects nothing new, and once every column is selected a glob stops at its first match, so only many different globs that each scan the whole header reach the limit. (For `--value-cols`/`--axes`, which take space-separated values rather than commas, pass each selector as its own value: `--value-cols a1 b*`.)
 
 ### Missing values *(scatter, line, histogram, bar, parallel)*
 
@@ -188,6 +188,10 @@ Detection is automatic, no flag needed:
 | stdin | Magic bytes (`PAR1` header) sniffed from the piped data |
 
 Column selection (`--x`, `--y`, `--value-col`, etc.) works identically to CSV/TSV, by index or header name. Under the hood, only the requested columns are decoded from disk (a projected Arrow read), so memory and time scale with the columns you actually select rather than the full schema, useful for wide parquet files with many unused columns.
+
+A parquet read stops with an error past 100,000,000 cells (rows times selected columns) or 2 GiB of cell text. The row count is checked against the file's metadata before anything is decoded, and again as rows are read. Selecting only the columns you need lowers the cell count. Rows are held as strings, about 100 bytes per cell, so a file near the cell limit can still need around 10 GB of memory.
+
+kuva shows numbers, booleans, strings and dates (and dictionary-encoded columns of those). Columns of any other type (binary, lists, structs, maps, timestamps, decimals) show as empty cells and are not decoded at all, since binary and nested columns can decode to far more memory than the file takes. Rows are decoded 8,192 at a time, and a batch that holds more than 1 GiB stops the read with an error. Known hole: a whole batch, and each page at its declared size (up to 2 GiB), is decoded before kuva can check it, so a crafted file can still use that much memory briefly.
 
 `--header`, `--no-header`, and `--delimiter` are ignored for parquet input (with a warning) since parquet is self-describing: it always carries its own schema and column names, so there's no header row to skip and no delimiter to guess.
 
@@ -290,8 +294,8 @@ kuva volcano hits.tsv --gene gene --log2fc log2fc --pvalue pvalue --legend --int
 | Flag | Default | Description |
 |---|---|---|
 | `--terminal` | off | Render directly in the terminal using Unicode braille and block characters; mutually exclusive with `-o` |
-| `--term-width <N>` | *(auto)* | Terminal width in columns (overrides auto-detect) |
-| `--term-height <N>` | *(auto)* | Terminal height in rows (overrides auto-detect) |
+| `--term-width <N>` | *(auto)* | Terminal width in columns, 1 to 2000 (overrides auto-detect) |
+| `--term-height <N>` | *(auto)* | Terminal height in rows, 1 to 1000 (overrides auto-detect) |
 
 Terminal output uses Unicode braille dots (U+2800–U+28FF) for scatter points and continuous curves, full-block characters (`█`) for bar and histogram fills, and ANSI 24-bit colour. Terminal dimensions are auto-detected from the current tty; pass `--term-width` and `--term-height` to override (useful in scripts or when piping).
 
@@ -316,7 +320,7 @@ cat gwas.tsv | kuva manhattan --chr-col chr --pvalue-col pvalue --terminal
 | `--y-label <TEXT>` | — | Y-axis label |
 | `--ticks <N>` | `5` | Hint for number of tick marks |
 | `--x-tick-values <V,V,...>` / `--y-tick-values <V,V,...>` | — | Major ticks exactly at these values, e.g. `20,50,100,200` |
-| `--minor-ticks <N>` | — | Minor ticks on both axes: `N` sub-intervals between major ticks |
+| `--minor-ticks <N>` | — | Minor ticks on both axes: `N` sub-intervals between major ticks. An axis that would get more than 100,000 minor ticks gets none |
 | `--x-minor-ticks <N>` / `--y-minor-ticks <N>` | — | Minor ticks on one axis only (overrides `--minor-ticks` there) |
 | `--minor-grid` | off | Faint grid lines at the minor ticks, on each axis that has them |
 | `--no-grid` | off | Disable background grid |
@@ -380,7 +384,7 @@ See [Reference → Date & Time Axes](../reference/datetime.md) for the underlyin
 | `--y2-min <F>` | Fix the secondary Y axis lower bound; overrides auto-range |
 | `--y2-max <F>` | Fix the secondary Y axis upper bound; overrides auto-range |
 | `--log-y2` | Log-scale the secondary Y axis |
-| `--y2-tick-format <FORMAT>` | Tick label format for the secondary Y axis: auto (default), int, sci, percent, or fixed:N |
+| `--y2-tick-format <FORMAT>` | Tick label format for the secondary Y axis: auto (default), int, sci, percent, or fixed:N with N from 0 to 30 |
 
 ### Input
 

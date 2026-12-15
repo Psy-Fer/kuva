@@ -220,7 +220,7 @@ kuva quiver3d field.tsv \
 | `--x-label <S>` / `--y-label <S>` / `--z-label <S>` | — | Axis labels |
 | `--no-grid` | grid on | Hide back-wall grid lines |
 | `--no-box` | box on | Hide wireframe bounding box |
-| `--grid-lines <N>` | `5` | Grid/tick divisions per axis |
+| `--grid-lines <N>` | `5` | Grid/tick divisions per axis (at most 1,000) |
 | `--z-axis-left` | auto | Force Z axis to the left side |
 
 **See also:** [Quiver Plot](./quiver.md) for the 2-D equivalent, [3D Scatter Plot](./scatter3d.md) and [3D Surface Plot](./surface3d.md) for the shared 3D box, view angles, and depth shading.

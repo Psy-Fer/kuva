@@ -38,7 +38,7 @@ pub struct RidgelineArgs {
     pub overlap: f64,
 
     /// KDE bandwidth (default: Silverman's rule-of-thumb).
-    #[arg(long)]
+    #[arg(long, value_parser = crate::data::parse_bandwidth, allow_hyphen_values = true)]
     pub bandwidth: Option<f64>,
 
     #[command(next_help_heading = "Input")]

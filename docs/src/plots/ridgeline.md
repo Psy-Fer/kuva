@@ -98,7 +98,7 @@ let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
 | `.with_opacity(f64)` | `0.7` | Fill opacity |
 | `.with_overlap(f64)` | `0.5` | Fraction of cell height ridges may overlap |
 | `.with_bandwidth(f64)` | Silverman | KDE bandwidth |
-| `.with_kde_samples(usize)` | `200` | Number of KDE evaluation points |
+| `.with_kde_samples(usize)` | `200` | Number of KDE evaluation points (at most 10,000) |
 | `.with_stroke_width(f64)` | `1.5` | Outline stroke width |
 | `.with_normalize(bool)` | `false` | Use PDF normalization instead of visual scaling |
 | `.with_legend(bool)` | `false` | Show a legend (y-axis labels are usually sufficient) |
@@ -120,7 +120,7 @@ let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
 | `--filled` | on | Fill the area under each ridge curve |
 | `--opacity <F>` | `0.7` | Fill opacity |
 | `--overlap <F>` | `0.5` | Ridge overlap factor (0 = no overlap, 1 = full cell height) |
-| `--bandwidth <F>` | *(Silverman)* | KDE bandwidth override |
+| `--bandwidth <F>` | *(Silverman)* | KDE bandwidth override; must be a finite number above 0 |
 
 ```bash
 kuva ridgeline samples.tsv --group-by group --value expression \

@@ -70,6 +70,7 @@ pub mod volcano;
 pub mod waffle;
 pub mod waterfall;
 
+pub(crate) mod first_seen;
 pub(crate) mod nan_cmp;
 
 pub mod legend;
@@ -158,3 +159,19 @@ pub use waffle::{CellShape, FillOrder, WaffleCategory, WafflePlot};
 pub use waterfall::{WaterfallBar, WaterfallKind, WaterfallPlot};
 
 pub use legend::{Legend, LegendEntry, LegendGroup, LegendPosition, LegendShape};
+
+/// Most grid lines, spokes, contour levels or horizon bands that one plot
+/// draws from a count it was given: polar `theta_divisions` and
+/// `r_grid_lines`, the `grid_lines` of radar, rose, ternary and 3D plots,
+/// contour `n_levels` and horizon `n_bands`. Each one is a loop that adds
+/// scene elements, so a count near `usize::MAX` would run until memory ran
+/// out. A larger count is drawn as this many, with a `count.capped` render
+/// warning.
+pub const MAX_COUNT_OPTION: usize = 1_000;
+
+/// Most points a kernel density curve is evaluated at: `kde_samples` of
+/// histogram, density, violin, ridgeline and raincloud plots, and the ECDF's
+/// `smooth_samples`. Each point is an allocation, a kernel sum over nearby
+/// data and a step in the drawn path. A larger count is drawn as this many,
+/// with a `count.capped` render warning. The defaults are 200 or fewer.
+pub const MAX_KDE_SAMPLES: usize = 10_000;

@@ -84,6 +84,15 @@ struct Canvas {
     pixels: Vec<u8>, // RGBA row-major
 }
 
+/// What [`Canvas::clip_to_margin`] left of a segment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Clipped {
+    /// The whole segment is inside the margin box.
+    Inside,
+    /// The ends of the part inside it.
+    Cut((f32, f32), (f32, f32)),
+}
+
 impl Canvas {
     fn new(w: u32, h: u32) -> Self {
         Self {
@@ -102,12 +111,21 @@ impl Canvas {
         ((-m, -m), (w + m, h + m))
     }
 
-    /// The parameter range of `p0 -> p1` inside [`Canvas::margin_box`]; see
-    /// [`crate::backend::clip_segment`].
-    fn clip_to_margin(&self, p0: (f32, f32), p1: (f32, f32)) -> Option<(f32, f32)> {
+    /// The part of `p0 -> p1` inside [`Canvas::margin_box`], as its two ends,
+    /// or `None` when it misses the box (or isn't finite); see
+    /// [`crate::backend::clip_segment`]. A segment already inside comes back
+    /// as `Inside`, to be drawn from its own f32 ends unchanged.
+    fn clip_to_margin(&self, p0: (f32, f32), p1: (f32, f32)) -> Option<Clipped> {
         let (lo, hi) = self.margin_box();
-        let f = |p: (f32, f32)| (p.0 as f64, p.1 as f64);
-        crate::backend::clip_segment(f(p0), f(p1), lo, hi).map(|(a, b)| (a as f32, b as f32))
+        let f = |p: (f32, f32)| (f64::from(p.0), f64::from(p.1));
+        let (a, b) = crate::backend::clip_segment(f(p0), f(p1), lo, hi)?;
+        Some(if (a, b) == (f(p0), f(p1)) {
+            Clipped::Inside
+        } else {
+            // Inside the margin box, so well within f32.
+            let g = |p: (f64, f64)| (p.0 as f32, p.1 as f32);
+            Clipped::Cut(g(a), g(b))
+        })
     }
 
     fn fill_background(&mut self, c: Rgba) {
@@ -125,18 +143,15 @@ impl Canvas {
     /// `$...$` regions.
     #[cfg(feature = "typst-math")]
     fn blit_pixmap(&mut self, src: &crate::render::math::MathPixmap, dx: i32, dy: i32, clip: Clip) {
-        let sw = src.width_px as i32;
-        let sh = src.height_px as i32;
-        for row in 0..sh {
-            let py = dy + row;
-            if py < clip.y0 || py >= clip.y1 {
-                continue;
-            }
-            for col in 0..sw {
-                let px = dx + col;
-                if px < clip.x0 || px >= clip.x1 {
-                    continue;
-                }
+        let sw = i64::from(src.width_px);
+        let sh = i64::from(src.height_px);
+        let (dx, dy) = (i64::from(dx), i64::from(dy));
+        let rows = (i64::from(clip.y0) - dy).max(0)..(i64::from(clip.y1) - dy).min(sh);
+        let cols = (i64::from(clip.x0) - dx).max(0)..(i64::from(clip.x1) - dx).min(sw);
+        for row in rows {
+            let py = (dy + row) as i32;
+            for col in cols.clone() {
+                let px = (dx + col) as i32;
                 let si = ((row * sw + col) * 4) as usize;
                 let a = src.rgba[si + 3];
                 if a == 0 {
@@ -269,13 +284,13 @@ impl Canvas {
     ) {
         // The interior loop steps once per pixel column between the ends, so
         // cut a line that reaches far off the canvas (or isn't finite) first.
-        let (t0, t1) = match self.clip_to_margin((x0, y0), (x1, y1)) {
-            Some(t) => t,
+        match self.clip_to_margin((x0, y0), (x1, y1)) {
             None => return,
-        };
-        if (t0, t1) != (0.0, 1.0) {
-            let (dx, dy) = (x1 - x0, y1 - y0);
-            (x0, y0, x1, y1) = (x0 + dx * t0, y0 + dy * t0, x0 + dx * t1, y0 + dy * t1);
+            Some(Clipped::Inside) => {}
+            Some(Clipped::Cut(a, b)) => ((x0, y0), (x1, y1)) = (a, b),
+        }
+        if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+            return;
         }
         let steep = (y1 - y0).abs() > (x1 - x0).abs();
         if steep {
@@ -322,8 +337,9 @@ impl Canvas {
             self.blend_c(ix1, iy1 + 1, c, frac2 * xgap2, clip);
         }
 
-        // Interior
-        for ix in (ix0 + 1)..ix1 {
+        // Interior. The ends lie in the margin box, so this is at most a few
+        // canvas widths; the saturating add only guards the bound itself.
+        for ix in ix0.saturating_add(1)..ix1 {
             let iy = intery.floor() as i32;
             let f = intery.fract();
             if steep {
@@ -414,29 +430,46 @@ impl Canvas {
             self.draw_line(x0, y0, x1, y1, c, width, None, clip);
             return;
         }
-        let dx = x1 - x0;
-        let dy = y1 - y0;
-        let total = (dx * dx + dy * dy).sqrt();
-        if total < 0.01 {
-            return;
-        }
-        let ux = dx / total;
-        let uy = dy / total;
-
         // Only the part of the line near the canvas is walked. The dashes start
         // at the last whole repeat of the pattern before that part, so they
         // keep the phase they would have had from the start of the line. An
         // odd-length list repeats twice per cycle (dash and gap swap).
-        let Some((t0, t1)) = self.clip_to_margin((x0, y0), (x1, y1)) else {
-            return;
-        };
-        let (start, stop) = if (t0, t1) == (0.0, 1.0) {
-            (0.0, total)
-        } else {
-            (t0 * total, t1 * total)
-        };
         let cycle_len = if dashes.len() % 2 == 1 { 2 } else { 1 } * dashes.len();
         let period: f32 = dashes.iter().sum::<f32>() * (cycle_len / dashes.len()) as f32;
+        let (origin, start, stop, ux, uy) = match self.clip_to_margin((x0, y0), (x1, y1)) {
+            None => return,
+            Some(Clipped::Inside) => {
+                let (dx, dy) = (x1 - x0, y1 - y0);
+                let total = (dx * dx + dy * dy).sqrt();
+                if total < 0.01 {
+                    return;
+                }
+                ((x0, y0), 0.0, total, dx / total, dy / total)
+            }
+            Some(Clipped::Cut(a, b)) => {
+                // Walk the cut part from its first end. Its distance from
+                // the line's start (in f64: `x1 - x0` can overflow f32) sets
+                // the phase.
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let len = (dx * dx + dy * dy).sqrt();
+                if len < 0.01 {
+                    return;
+                }
+                let skipped =
+                    (f64::from(a.0) - f64::from(x0)).hypot(f64::from(a.1) - f64::from(y0));
+                let phase = if period > 0.0 {
+                    skipped.rem_euclid(f64::from(period)) as f32
+                } else {
+                    0.0
+                };
+                // Positions are measured from `phase` before the cut end, where
+                // a repeat of the pattern starts; the walk begins at the end.
+                let (ux, uy) = (dx / len, dy / len);
+                let origin = (a.0 - ux * phase, a.1 - uy * phase);
+                (origin, phase, phase + len, ux, uy)
+            }
+        };
+        let (x0, y0) = origin;
         // A pattern repeating within half a pixel can't be seen, and stepping
         // through it could take millions of passes.
         if period < 0.5 {
@@ -676,6 +709,9 @@ impl Canvas {
     // stamped per point in CircleBatch — avoids sqrt per point per pixel.
 
     fn make_circle_mask(r: f32) -> (i32, Vec<u8>) {
+        // Callers pass 0..=MAX_CIRCLE_MASK_RADIUS; the clamp keeps `size * size`
+        // small for any other value (a negative radius overflowed it).
+        let r = r.clamp(0.0, MAX_CIRCLE_MASK_RADIUS);
         let half = (r + 1.5).ceil() as i32;
         let size = half * 2 + 1;
         let center = half as f32 + 0.5;
@@ -704,21 +740,21 @@ impl Canvas {
         (half, mask)
     }
 
+    /// Stamp a mask from [`Canvas::make_circle_mask`] centred on (ix, iy). Only
+    /// the part of the mask inside `clip` is visited.
     fn blit_circle_mask(&mut self, ix: i32, iy: i32, half: i32, mask: &[u8], c: Rgba, clip: Clip) {
-        let size = half * 2 + 1;
-        let ox = ix - half;
-        let oy = iy - half;
-        for my in 0..size {
-            let py = oy + my;
-            if py < clip.y0 || py >= clip.y1 {
-                continue;
-            }
+        let size = i64::from(half) * 2 + 1;
+        let ox = i64::from(ix) - i64::from(half);
+        let oy = i64::from(iy) - i64::from(half);
+        let my0 = (i64::from(clip.y0) - oy).max(0);
+        let my1 = (i64::from(clip.y1) - oy).min(size);
+        let mx0 = (i64::from(clip.x0) - ox).max(0);
+        let mx1 = (i64::from(clip.x1) - ox).min(size);
+        for my in my0..my1 {
+            let py = (oy + my) as i32;
             let row = (my * size) as usize;
-            for mx in 0..size {
-                let px = ox + mx;
-                if px < clip.x0 || px >= clip.x1 {
-                    continue;
-                }
+            for mx in mx0..mx1 {
+                let px = (ox + mx) as i32;
                 let byte = mask[row + mx as usize];
                 if byte > 0 {
                     self.blend(px, py, c, byte as f32 * (1.0 / 255.0));
@@ -754,9 +790,9 @@ impl Canvas {
     ///
     /// A single contour behaves exactly as before.
     fn fill_contours(&mut self, contours: &[&[(f32, f32)]], c: Rgba, clip: Clip) {
-        for (span_start, span_end, py) in Self::polygon_spans(contours, clip) {
+        Self::polygon_spans(contours, clip, |span_start, span_end, py| {
             self.fill_span_aa(span_start, span_end, py, c, clip);
-        }
+        });
     }
 
     /// Like [`Canvas::fill_contours`], but rasterizes a BW-mode hatch pattern
@@ -772,20 +808,23 @@ impl Canvas {
         pattern: FillPattern,
         clip: Clip,
     ) {
-        for (span_start, span_end, py) in Self::polygon_spans(contours, clip) {
+        Self::polygon_spans(contours, clip, |span_start, span_end, py| {
             self.fill_span_aa_patterned(span_start, span_end, py, tx, ty, s, pattern, clip);
-        }
+        });
     }
 
-    /// AET scanline fill (nonzero winding rule): computes the filled
-    /// `(span_start, span_end, row)` spans of every contour in `contours`
-    /// without touching pixels, so callers can fill them with either a flat
-    /// color or a pattern. All contours share one edge table (see
-    /// [`Canvas::fill_contours`]).
-    fn polygon_spans(contours: &[&[(f32, f32)]], clip: Clip) -> Vec<(f32, f32, i32)> {
-        let mut spans = Vec::new();
+    /// AET scanline fill (nonzero winding rule): calls `span` with each filled
+    /// `(span_start, span_end, row)` span of the contours in `contours`, row by
+    /// row, so callers can fill them with either a flat color or a pattern.
+    /// All contours share one edge table (see [`Canvas::fill_contours`]).
+    ///
+    /// Spans are handed over as they are found, not collected first: a long
+    /// series whose edges each cross most rows has about rows x edges / 2 spans,
+    /// gigabytes for a million points, while the edge table stays one entry
+    /// per edge. The time is still proportional to rows x edges crossing them.
+    fn polygon_spans(contours: &[&[(f32, f32)]], clip: Clip, mut span: impl FnMut(f32, f32, i32)) {
         if contours.iter().all(|pts| pts.len() < 3) {
-            return spans;
+            return;
         }
 
         let mut y_lo = f32::INFINITY;
@@ -797,12 +836,12 @@ impl Canvas {
             }
         }
         if !y_lo.is_finite() || !y_hi.is_finite() {
-            return spans;
+            return;
         }
         let scan_y0 = (y_lo.floor() as i32).max(clip.y0);
         let scan_y1 = (y_hi.ceil() as i32).min(clip.y1 - 1);
         if scan_y0 > scan_y1 {
-            return spans;
+            return;
         }
 
         struct AetEdge {
@@ -883,7 +922,7 @@ impl Canvas {
                     if !was_inside && is_inside {
                         span_start = x;
                     } else if was_inside && !is_inside {
-                        spans.push((span_start, x, py));
+                        span(span_start, x, py);
                     }
                 }
             }
@@ -892,8 +931,6 @@ impl Canvas {
                 e.x += e.inv_slope;
             }
         }
-
-        spans
     }
 
     /// Fill the horizontal span [x_lo, x_hi] at scanline row `py`.
@@ -1028,18 +1065,26 @@ impl Canvas {
     ) {
         let mut px = pen_x;
         for ch in text.chars() {
-            let key = glyph_key(ch, size);
-            if let std::collections::hash_map::Entry::Vacant(slot) = cache.0.entry(key) {
+            let index = font.lookup_glyph_index(ch);
+            let key = glyph_key(index, size);
+            if !cache.glyphs.contains_key(&key) {
                 // Size the glyph from its metrics before rasterizing it.
-                let m = font.metrics(ch, size);
+                let m = font.metrics_indexed(index, size);
                 let max = (size * MAX_GLYPH_EM).max(1.0);
-                if m.width as f32 > max || m.height as f32 > max {
+                // Also bound the bitmap by the canvas: at a huge font size an
+                // ordinary glyph is a bitmap of gigabytes, and nothing that big
+                // fits on the canvas anyway.
+                let canvas_px = f64::from(self.width) * f64::from(self.height);
+                if m.width as f32 > max
+                    || m.height as f32 > max
+                    || m.width as f64 * m.height as f64 > (4.0 * canvas_px).max(1e6)
+                {
                     px += m.advance_width;
                     continue;
                 }
-                slot.insert(font.rasterize(ch, size));
+                cache.insert(key, font.rasterize_indexed(index, size));
             }
-            let (metrics, bitmap) = &cache.0[&key];
+            let (metrics, bitmap) = &cache.glyphs[&key];
             let gx = (px + metrics.xmin as f32).round() as i32;
             // fontdue ymin: pixels above baseline the bottom of the bitmap sits.
             // Positive = above baseline (ascenders). Negative = below (descenders).
@@ -1289,27 +1334,58 @@ impl Canvas {
 
 // ── Glyph cache ───────────────────────────────────────────────────────────────
 
-struct GlyphCache(HashMap<(char, u32), (Metrics, Vec<u8>)>);
+/// Most bytes of glyph bitmaps one [`GlyphCache`] keeps. A scene's text uses a
+/// few hundred glyphs of a few hundred bytes each; a label of tens of thousands
+/// of distinct characters at a large size could otherwise keep gigabytes.
+const MAX_GLYPH_CACHE_BYTES: usize = 64 << 20;
+
+/// Rasterized glyphs for one font, keyed by glyph index and size, so characters
+/// that share a glyph share one bitmap. When adding a bitmap would take the
+/// total past [`MAX_GLYPH_CACHE_BYTES`] the cache is emptied first, so it holds
+/// at most that much (or one glyph, if a single glyph is larger).
+struct GlyphCache {
+    glyphs: HashMap<(u16, u32), (Metrics, Vec<u8>)>,
+    bytes: usize,
+}
 
 impl GlyphCache {
     fn new() -> Self {
-        Self(HashMap::new())
+        Self {
+            glyphs: HashMap::new(),
+            bytes: 0,
+        }
+    }
+
+    fn insert(&mut self, key: (u16, u32), glyph: (Metrics, Vec<u8>)) {
+        let n = glyph.1.len();
+        if self.bytes.saturating_add(n) > MAX_GLYPH_CACHE_BYTES {
+            self.glyphs.clear();
+            self.bytes = 0;
+        }
+        self.bytes += n;
+        self.glyphs.insert(key, glyph);
     }
 }
 
-/// Cache key: char + size in thousandths of a pixel (avoids f32 as HashMap key).
+/// Cache key: glyph index + size in thousandths of a pixel (avoids f32 as
+/// HashMap key).
 #[inline]
-fn glyph_key(ch: char, size: f32) -> (char, u32) {
-    (ch, (size * 1000.0).round() as u32)
+fn glyph_key(index: u16, size: f32) -> (u16, u32) {
+    (index, (size * 1000.0).round() as u32)
 }
 
 /// Width of `text`, from cached glyphs or the font's metrics. Measuring
 /// never rasterizes: fontdue's `metrics` gives the same advance.
 fn measure_text(text: &str, size: f32, font: &Font, cache: &mut GlyphCache) -> f32 {
     text.chars()
-        .map(|ch| match cache.0.get(&glyph_key(ch, size)) {
-            Some((m, _)) => m.advance_width,
-            None => font.metrics(ch, size).advance_width,
+        .map(|ch| {
+            match cache
+                .glyphs
+                .get(&glyph_key(font.lookup_glyph_index(ch), size))
+            {
+                Some((m, _)) => m.advance_width,
+                None => font.metrics(ch, size).advance_width,
+            }
         })
         .sum()
 }
@@ -2008,6 +2084,11 @@ fn parse_translate(t: &str) -> (f32, f32) {
 /// buffer): for example 16,384 x 16,384. A larger canvas is an error.
 pub const MAX_RASTER_PIXELS: u64 = 1 << 28;
 
+/// Largest marker radius, in device pixels, drawn from a precomputed coverage
+/// mask (a (2r + 3)^2 byte buffer, about 4 MB at this radius). A larger
+/// `CircleBatch` radius fills each circle directly instead.
+const MAX_CIRCLE_MASK_RADIUS: f32 = 1024.0;
+
 /// Largest glyph bitmap drawn, in em on each side. A glyph whose outline is
 /// bigger (only a broken or crafted font has one) is not drawn.
 const MAX_GLYPH_EM: f32 = 8.0;
@@ -2252,13 +2333,15 @@ impl RasterBackend {
                     stroke_width,
                 } => {
                     let (fcx, fcy, fr) = (sx!(*cx), sy!(*cy), *r as f32 * s);
-                    if let Some(rgba) = kcolor_to_rgba(fill) {
+                    // A negative (or NaN) radius draws nothing, as in SVG.
+                    let drawn = fr >= 0.0;
+                    if let (Some(rgba), true) = (kcolor_to_rgba(fill), drawn) {
                         let rgba = fill_opacity
                             .map(|op| rgba.with_alpha((op.clamp(0.0, 1.0) * 255.0) as u8))
                             .unwrap_or(rgba);
                         canvas.fill_circle_aa(fcx, fcy, fr, rgba, clip);
                     }
-                    if let Some(sc) = stroke {
+                    if let (Some(sc), true) = (stroke, drawn) {
                         if let Some(sc_rgba) = kcolor_to_rgba(sc) {
                             canvas.stroke_circle_aa(
                                 fcx,
@@ -2286,21 +2369,39 @@ impl RasterBackend {
                             .map(|op| rgba.with_alpha((op.clamp(0.0, 1.0) * 255.0) as u8))
                             .unwrap_or(rgba);
                         let fr = *r as f32 * s;
-                        let key = (fr * 16.0).round() as u32;
-                        let entry = mask_cache
-                            .entry(key)
-                            .or_insert_with(|| Canvas::make_circle_mask(fr));
-                        let half = entry.0;
-                        let mask = &entry.1 as *const Vec<u8>; // raw ptr to avoid borrow split
+                        if !fr.is_finite() || fr < 0.0 {
+                            // No circle to draw: SVG viewers draw none for a
+                            // non-finite or negative radius either.
+                        } else if fr <= MAX_CIRCLE_MASK_RADIUS {
+                            let key = (fr * 16.0).round() as u32;
+                            let entry = mask_cache
+                                .entry(key)
+                                .or_insert_with(|| Canvas::make_circle_mask(fr));
+                            let half = entry.0;
+                            let mask = &entry.1 as *const Vec<u8>; // raw ptr to avoid borrow split
 
-                        for i in 0..cx.len() {
-                            let ix = sx!(cx[i]).round() as i32;
-                            let iy = sy!(cy[i]).round() as i32;
-                            // SAFETY: mask_cache is not mutated in this loop
-                            canvas.blit_circle_mask(ix, iy, half, unsafe { &*mask }, rgba, clip);
+                            for i in 0..cx.len() {
+                                let ix = sx!(cx[i]).round() as i32;
+                                let iy = sy!(cy[i]).round() as i32;
+                                // SAFETY: mask_cache is not mutated in this loop
+                                canvas.blit_circle_mask(
+                                    ix,
+                                    iy,
+                                    half,
+                                    unsafe { &*mask },
+                                    rgba,
+                                    clip,
+                                );
+                            }
+                        } else {
+                            // Too big to precompute: each circle is filled
+                            // directly, visiting only the pixels inside `clip`.
+                            for i in 0..cx.len() {
+                                canvas.fill_circle_aa(sx!(cx[i]), sy!(cy[i]), fr, rgba, clip);
+                            }
                         }
 
-                        if let Some(sc) = stroke {
+                        if let (Some(sc), true) = (stroke, fr >= 0.0) {
                             if let Some(sc_rgba) = kcolor_to_rgba(sc) {
                                 let sw = stroke_width.unwrap_or(1.0) as f32 * s;
                                 for i in 0..cx.len() {

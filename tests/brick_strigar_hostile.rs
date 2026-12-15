@@ -7,7 +7,10 @@
 mod hostile;
 
 use kuva::backend::svg::SvgBackend;
-use kuva::plot::brick::{StrigarIssue, MAX_STRIGAR_PLOT_BRICKS, MAX_STRIGAR_ROW_BRICKS};
+use kuva::plot::brick::{
+    StrigarIssue, MAX_STRIGAR_KMER_LEN, MAX_STRIGAR_PLOT_BRICKS, MAX_STRIGAR_ROW_BRICKS,
+    MAX_STRIGAR_ROW_RUNS,
+};
 use kuva::plot::BrickPlot;
 use kuva::render::render::{render_multiple, Scene};
 use kuva::render::{layout::Layout, plots::Plot};
@@ -138,4 +141,64 @@ fn flanked_strigars_use_the_same_limits() {
 fn clean_rows_give_no_warning() {
     let scene = render(BrickPlot::new().with_strigars(vec![row("CAG:A", "5A".into())]));
     assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+}
+
+/// Finding 018AQw75: each run canonicalised its k-mer again, by comparing every
+/// rotation (quadratic in the k-mer length), and the notation layout formatted
+/// and measured a label for every run before deciding the row could not fit.
+/// Two k-mers at the length limit used by 50,000 alternating runs each took
+/// hours that way; it now takes well under the time limit.
+#[test]
+fn long_kmers_used_by_many_runs_are_cheap() {
+    let k = MAX_STRIGAR_KMER_LEN;
+    let plot = hostile::bounded(64 << 20, move || {
+        let motifs = format!("{}:A,{}:B", "A".repeat(k), "C".repeat(k));
+        let strigar =
+            "1A1B".repeat(MAX_STRIGAR_ROW_RUNS / 4) + &"0A1B".repeat(MAX_STRIGAR_ROW_RUNS / 4);
+        let plot = BrickPlot::new()
+            .with_strigars(vec![(motifs, strigar)])
+            .with_notations(vec![Some("(A)n".to_string())]);
+        let scene = render(plot.clone());
+        assert!(SvgBackend.render_scene(&scene).contains("<svg"));
+        plot
+    });
+    assert!(plot.strigar_issues().is_empty());
+    // The 0A runs add no bricks.
+    let bricks = plot.strigar_exp.as_ref().unwrap()[0].chars().count();
+    assert_eq!(bricks, MAX_STRIGAR_ROW_RUNS * 3 / 4);
+}
+
+#[test]
+fn kmer_length_and_run_count_limits_are_inclusive() {
+    let k = MAX_STRIGAR_KMER_LEN;
+    let runs = MAX_STRIGAR_ROW_RUNS;
+    let plot = hostile::bounded(64 << 20, move || {
+        BrickPlot::new().with_strigars(vec![
+            (format!("{}:A", "G".repeat(k)), "2A".to_string()),
+            (format!("{}:A", "G".repeat(k + 1)), "2A".to_string()),
+            ("CAG:A".to_string(), "0A".repeat(runs)),
+            ("CAG:A".to_string(), "0A".repeat(runs + 1)),
+        ])
+    });
+    assert_eq!(
+        plot.strigar_issues(),
+        vec![
+            StrigarIssue::KmerTooLong {
+                row: 1,
+                length: k + 1
+            },
+            StrigarIssue::TooManyRuns {
+                row: 3,
+                runs: runs + 1
+            },
+        ]
+    );
+}
+
+#[test]
+fn zero_count_runs_add_no_motif() {
+    let plot = BrickPlot::new().with_strigars(vec![row("CAG:A,TTTA:B", "3A0B".into())]);
+    let motifs: Vec<&String> = plot.motifs.as_ref().unwrap().values().collect();
+    assert_eq!(motifs, vec!["CAG"]);
+    assert_eq!(plot.strigar_exp.as_ref().unwrap()[0].chars().count(), 3);
 }

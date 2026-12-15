@@ -161,7 +161,7 @@ pub fn run(args: ScatterArgs) -> Result<(), String> {
                     .to_string(),
             );
         }
-        let y_col = &y_cols[0];
+        let y_col = y_cols.first().ok_or("no --y column selected")?;
         let groups = table.group_by(&color_by)?;
         let palette = Palette::category10();
         groups
@@ -207,7 +207,7 @@ pub fn run(args: ScatterArgs) -> Result<(), String> {
             })
             .collect::<Result<Vec<_>, String>>()?
     } else {
-        let y_col = &y_cols[0];
+        let y_col = y_cols.first().ok_or("no --y column selected")?;
         // Compute the kept-row indices explicitly so point labels stay aligned to the
         // (x, y) pairs after missing-value rows are dropped.
         let xs = read_x_opt(&table, &x_col)?;

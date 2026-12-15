@@ -1,34 +1,7 @@
-/// Builder for a histogram.
-///
-/// Bins a 1-D dataset and renders each bin as a vertical bar. The bin
-/// boundaries are computed from the data range (or an explicit range)
-/// and the requested bin count.
-///
-/// # Example
-///
-/// ```rust,no_run
-/// use kuva::plot::Histogram;
-/// use kuva::backend::svg::SvgBackend;
-/// use kuva::render::render::render_multiple;
-/// use kuva::render::layout::Layout;
-/// use kuva::render::plots::Plot;
-///
-/// let data = vec![1.1, 2.3, 2.7, 3.2, 3.8, 3.9, 4.0, 1.5, 2.1, 3.5];
-///
-/// let hist = Histogram::new()
-///     .with_data(data)
-///     .with_bins(10)
-///     .with_color("steelblue");
-///
-/// let plots = vec![Plot::Histogram(hist)];
-/// let layout = Layout::auto_from_plots(&plots)
-///     .with_title("Histogram")
-///     .with_x_label("Value")
-///     .with_y_label("Count");
-///
-/// let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
-/// std::fs::write("histogram.svg", svg).unwrap();
-/// ```
+/// Most bins a histogram computes, from [`Histogram::with_bins`] or an
+/// automatic [`BinMethod`]. Each bin is an allocation and a bar per series.
+pub const MAX_BINS: usize = 10_000;
+
 /// Automatic bin-count rule, selected via [`Histogram::with_bin_method`].
 ///
 /// When set, the rule computes the bin count from the data and overrides the
@@ -84,7 +57,7 @@ impl BinMethod {
                 }
             }
         };
-        (k as usize).clamp(1, 10_000)
+        (k as usize).clamp(1, MAX_BINS)
     }
 }
 
@@ -151,6 +124,37 @@ pub struct BinnedHistogram {
     pub density: bool,
 }
 
+/// Builder for a histogram.
+///
+/// Bins a 1-D dataset and renders each bin as a vertical bar. The bin
+/// boundaries are computed from the data range (or an explicit range)
+/// and the requested bin count.
+///
+/// # Example
+///
+/// ```rust,no_run
+/// use kuva::plot::Histogram;
+/// use kuva::backend::svg::SvgBackend;
+/// use kuva::render::render::render_multiple;
+/// use kuva::render::layout::Layout;
+/// use kuva::render::plots::Plot;
+///
+/// let data = vec![1.1, 2.3, 2.7, 3.2, 3.8, 3.9, 4.0, 1.5, 2.1, 3.5];
+///
+/// let hist = Histogram::new()
+///     .with_data(data)
+///     .with_bins(10)
+///     .with_color("steelblue");
+///
+/// let plots = vec![Plot::Histogram(hist)];
+/// let layout = Layout::auto_from_plots(&plots)
+///     .with_title("Histogram")
+///     .with_x_label("Value")
+///     .with_y_label("Count");
+///
+/// let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
+/// std::fs::write("histogram.svg", svg).unwrap();
+/// ```
 #[derive(Debug, Clone)]
 pub struct Histogram {
     pub data: Vec<f64>,
@@ -284,6 +288,8 @@ impl Histogram {
     ///
     /// The bin edges span from `range.min` to `range.max`. Choose a
     /// value that balances resolution against noise for your sample size.
+    /// At most [`MAX_BINS`] (10,000) bins are used; a larger count adds a
+    /// `count.capped` render warning.
     pub fn with_bins(mut self, bins: usize) -> Self {
         self.bins = bins;
         self
@@ -515,7 +521,7 @@ impl Histogram {
             .bin_method
             .map(|m| m.bin_count(&all, range))
             .unwrap_or(self.bins)
-            .max(1);
+            .clamp(1, MAX_BINS);
         let span = range.1 - range.0;
         let bin_width = if span > 0.0 { span / bins as f64 } else { 1.0 };
 

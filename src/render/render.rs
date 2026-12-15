@@ -52,7 +52,18 @@ fn tooltip(
     i: usize,
     auto_fn: impl FnOnce() -> String,
 ) -> Option<String> {
-    if let Some(ref labels) = custom_labels {
+    tooltip_from(show, custom_labels.as_deref(), i, auto_fn)
+}
+
+/// [`tooltip`] for labels the caller has as a borrowed slice.
+#[inline]
+fn tooltip_from(
+    show: bool,
+    custom_labels: Option<&[String]>,
+    i: usize,
+    auto_fn: impl FnOnce() -> String,
+) -> Option<String> {
+    if let Some(labels) = custom_labels {
         labels.get(i).cloned()
     } else if show {
         Some(auto_fn())
@@ -263,6 +274,18 @@ fn contrast_label_color(
     Color::contrasting_text_color(effective)
 }
 
+/// The fill that `rect_bw` and `path_bw` draw for `color`: the bw-mode grey
+/// for `bw_idx` in bw mode, otherwise `color`. Labels drawn on such a shape
+/// pick their contrast colour from this, so a bright colour drawn as a dark
+/// grey doesn't get black text.
+fn drawn_fill(computed: &ComputedLayout, bw_idx: usize, color: &str) -> Color {
+    if computed.bw_mode {
+        Color::from(crate::render::bw::bw_fill(bw_idx).0)
+    } else {
+        Color::from(color)
+    }
+}
+
 /// Color for an in-fill value label's text paired with `label_bg_rect`: when
 /// `computed.label_background` is true (e.g. in `bw_mode`), `label_bg_rect`
 /// draws a `theme.legend_bg` backing plate so we return `theme.text_color`;
@@ -404,7 +427,7 @@ use crate::plot::line::LinePlot;
 use crate::plot::manhattan::ManhattanPlot;
 use crate::plot::mosaic::MosaicPlot;
 use crate::plot::network::{NetworkPlot, NodeShape};
-use crate::plot::parallel::{ParallelPlot, ParallelRow};
+use crate::plot::parallel::ParallelPlot;
 use crate::plot::pareto::ParetoPlot;
 use crate::plot::phylo::{PhyloTree, TreeBranchStyle, TreeOrientation};
 use crate::plot::pie::PieLabelPosition;
@@ -427,7 +450,9 @@ use crate::plot::surface3d::Surface3DPlot;
 use crate::plot::synteny::{Strand, SyntenyPlot};
 use crate::plot::ternary::TernaryPlot;
 use crate::plot::text::{TextAlign, TextPlot};
-use crate::plot::treemap::{TreemapColorMode, TreemapLayout, TreemapNode, TreemapPlot};
+use crate::plot::treemap::{
+    TreemapColorMode, TreemapLayout, TreemapNode, TreemapPlot, TreemapValues,
+};
 use crate::plot::upset::UpSetPlot;
 use crate::plot::venn::VennPlot;
 use crate::plot::volcano::{LabelStyle, VolcanoPlot};
@@ -671,16 +696,34 @@ pub struct RenderWarning {
     /// wants to react to a particular warning. The message wording may change
     /// between releases; the code does not.
     pub code: &'static str,
-    /// What happened and what to change, written for a person to read.
+    /// What happened and what to change, written for a person to read. It can
+    /// quote text from the plot (a calendar period label, for example), so
+    /// [`RenderWarning::new`] replaces control characters with their `\u{..}`
+    /// escape: printing a message can't move the cursor, change terminal
+    /// state or start a new line. Other text is kept as given.
     pub message: String,
 }
 
 impl RenderWarning {
+    /// A warning with `code` and `message`. Control characters in `message`
+    /// (newlines, carriage returns, ESC and the rest of Unicode category Cc)
+    /// are written as `\u{..}` escapes.
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
+        let message = message.into();
+        let message = if message.chars().any(char::is_control) {
+            let mut out = String::with_capacity(message.len() + 8);
+            for c in message.chars() {
+                if c.is_control() {
+                    out.extend(c.escape_unicode());
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        } else {
+            message
+        };
+        Self { code, message }
     }
 }
 
@@ -755,6 +798,32 @@ impl Scene {
 fn apply_theme(scene: &mut Scene, theme: &Theme) {
     scene.background_color = Some(theme.background.clone());
     scene.text_color = Some(theme.text_color.clone());
+}
+
+/// `n` limited to [`crate::plot::MAX_COUNT_OPTION`], with a `count.capped`
+/// warning naming `what` when it is over.
+fn capped_count(scene: &mut Scene, what: &str, n: usize) -> usize {
+    capped_to(scene, what, n, crate::plot::MAX_COUNT_OPTION)
+}
+
+/// Add the `count.capped` warning for a KDE sample count over
+/// [`crate::plot::MAX_KDE_SAMPLES`]. `simple_kde` applies the limit itself.
+fn warn_kde_samples(scene: &mut Scene, what: &str, n: usize) {
+    capped_to(scene, what, n, crate::plot::MAX_KDE_SAMPLES);
+}
+
+/// `n` limited to `max`, with a `count.capped` warning naming `what` when it
+/// is over.
+fn capped_to(scene: &mut Scene, what: &str, n: usize, max: usize) -> usize {
+    if n > max {
+        scene.warn(
+            "count.capped",
+            format!("{what} is {n}, over the limit of {max}; {max} are drawn"),
+        );
+        max
+    } else {
+        n
+    }
 }
 
 /// `Layout::background` wins over the theme's background; `"none"` or
@@ -1628,6 +1697,29 @@ fn add_series(series: &SeriesPlot, scene: &mut Scene, computed: &ComputedLayout,
 }
 
 fn add_bar(bar: &BarPlot, scene: &mut Scene, computed: &ComputedLayout) {
+    if let Some(labels) = &bar.legend_label {
+        let bars = bar.groups.first().map_or(0, |g| g.bars.len());
+        if bars == 0 {
+            scene.warn(
+                "bar.legend_mismatch",
+                format!(
+                    "bar plot has {} legend labels but no bars, so the legend is empty",
+                    labels.len()
+                ),
+            );
+        } else if labels.len() != bars {
+            scene.warn(
+                "bar.legend_mismatch",
+                format!(
+                    "bar plot has {} legend labels for {} bars in its first group; \
+                     the legend lists only the first {}",
+                    labels.len(),
+                    bars,
+                    labels.len().min(bars)
+                ),
+            );
+        }
+    }
     let err_stroke = if computed.bw_mode {
         Color::from("#1a1a1a")
     } else {
@@ -2212,6 +2304,16 @@ fn add_histogram(hist: &Histogram, scene: &mut Scene, computed: &ComputedLayout,
 
     // Shared binning (weights, cumulative, stacking, bin-method, normalize) so the
     // renderer and bounds() never disagree.
+    let max_bins = crate::plot::histogram::MAX_BINS;
+    if hist.bin_method.is_none() && hist.bins > max_bins {
+        scene.warn(
+            "count.capped",
+            format!(
+                "histogram bins is {}, over the limit of {max_bins}; {max_bins} are drawn",
+                hist.bins
+            ),
+        );
+    }
     let Some(binned) = hist.compute_bins() else {
         return;
     };
@@ -2333,6 +2435,7 @@ fn add_histogram(hist: &Histogram, scene: &mut Scene, computed: &ComputedLayout,
         let n = hist.data.len() as f64;
         let density_norm = 1.0 / (n * bw * (2.0 * std::f64::consts::PI).sqrt());
         let kde_scale = hist.kde_height_scale(&binned);
+        warn_kde_samples(scene, "histogram kde_samples", hist.kde_samples);
         let kde = render_utils::simple_kde(&hist.data, bw, hist.kde_samples);
         if !kde.is_empty() {
             let kde_color = hist.kde_color.as_deref().unwrap_or("firebrick");
@@ -2743,6 +2846,7 @@ fn build_half_violin_path(
 
 fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout) {
     let theme = &computed.theme;
+    warn_kde_samples(scene, "violin kde_samples", violin.kde_samples);
 
     if violin.split {
         for (i, group) in violin.groups.iter().enumerate() {
@@ -2754,8 +2858,7 @@ fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout)
                 .as_ref()
                 .and_then(|c| c.get(i).map(|s| s.as_str()))
                 .unwrap_or(&violin.color);
-            let h = violin
-                .bandwidth
+            let h = render_utils::usable_bandwidth(violin.bandwidth)
                 .unwrap_or_else(|| render_utils::silverman_bandwidth(&group.values));
             let kde = render_utils::simple_kde(&group.values, h, violin.kde_samples);
             if kde.is_empty() {
@@ -2799,8 +2902,7 @@ fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout)
                     .as_ref()
                     .and_then(|c| c.get(i).map(|s| s.as_str()))
                     .unwrap_or(&violin.split_color);
-                let h2 = violin
-                    .bandwidth
+                let h2 = render_utils::usable_bandwidth(violin.bandwidth)
                     .unwrap_or_else(|| render_utils::silverman_bandwidth(&split_group.values));
                 let kde2 = render_utils::simple_kde(&split_group.values, h2, violin.kde_samples);
                 if kde2.is_empty() {
@@ -2851,8 +2953,7 @@ fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout)
             .and_then(|c| c.get(i).map(|s| s.as_str()))
             .unwrap_or(&violin.color);
         // Compute KDE with auto or manual bandwidth
-        let h = violin
-            .bandwidth
+        let h = render_utils::usable_bandwidth(violin.bandwidth)
             .unwrap_or_else(|| render_utils::silverman_bandwidth(&group.values));
         let kde = render_utils::simple_kde(&group.values, h, violin.kde_samples);
         if kde.is_empty() {
@@ -3259,9 +3360,11 @@ fn add_heatmap(heatmap: &Heatmap, scene: &mut Scene, computed: &ComputedLayout) 
         return;
     }
 
+    // Range over finite values, so one infinite cell can't flatten the rest;
+    // infinite cells take the end colour on their side.
     let mut min = f64::INFINITY;
     let mut max = f64::NEG_INFINITY;
-    for &v in heatmap.data.iter().flatten() {
+    for &v in heatmap.data.iter().flatten().filter(|v| v.is_finite()) {
         if v < min {
             min = v;
         }
@@ -3269,14 +3372,20 @@ fn add_heatmap(heatmap: &Heatmap, scene: &mut Scene, computed: &ComputedLayout) 
             max = v;
         }
     }
-    let norm = |v: f64| (v - min) / (max - min + f64::EPSILON);
+    let span = max - min;
+    let norm = |v: f64| {
+        if span.is_finite() && span > 0.0 {
+            (v - min) / span
+        } else {
+            0.0
+        }
+    };
 
     let cmap = if computed.bw_mode {
         crate::render::bw::bw_colormap()
     } else {
         heatmap.color_map.clone()
     };
-    let total = rows * cols;
 
     let x_edges = Heatmap::cell_edges(
         heatmap.x_edges.as_deref(),
@@ -3391,6 +3500,9 @@ fn add_heatmap(heatmap: &Heatmap, scene: &mut Scene, computed: &ComputedLayout) 
             }
         }
     } else {
+        // Sized by the cells that exist: `rows * cols` uses the first row's
+        // length, which for a ragged matrix can be far more than the data.
+        let total = cell_data.len();
         let mut xs = Vec::with_capacity(total);
         let mut ys = Vec::with_capacity(total);
         let mut ws = Vec::with_capacity(total);
@@ -4027,12 +4139,16 @@ fn add_brickplot(brickplot: &BrickPlot, scene: &mut Scene, computed: &ComputedLa
                 let x1 = computed.map_x(x_start + width - eff_offset);
                 let y0 = computed.map_y(yr);
                 let y1 = computed.map_y(yr - 1.0);
-                let brick_fill = brickplot
-                    .template
-                    .as_ref()
-                    .and_then(|t| t.get(&value))
-                    .map(|c| Color::from(c.as_str()))
-                    .unwrap_or_else(|| Color::from(dna_color('N')));
+                // The same colour and bw index the brick was drawn with in pass 1.
+                let brick_fill = drawn_fill(
+                    computed,
+                    *template_bw_idx.get(&value).unwrap_or(&0),
+                    brickplot
+                        .template
+                        .as_ref()
+                        .and_then(|t| t.get(&value))
+                        .map_or(dna_color('N'), String::as_str),
+                );
                 scene.add(Primitive::Text {
                     x: x0 + ((x1 - x0).abs() / 2.0),
                     y: y0
@@ -4257,23 +4373,25 @@ fn brickplot_notation_rows(
 
         // Cheap reject before packing: however well they pack, the labels
         // cannot fit if laid end-to-end they exceed what every tier together
-        // can hold (e.g. SCA31 expansions with hundreds of copies).
-        let total_label_px: f64 = runs
-            .iter()
-            .filter(|r| r.letter != '@')
-            .filter_map(|r| {
-                motifs_map
-                    .get(&r.letter)
-                    .map(|k| format!("({}){}", k, r.count))
-            })
-            .map(|l| {
-                computed
-                    .fonts
-                    .measure_text_width(&l, font_px, FontStyle::Regular)
-            })
-            .sum();
+        // can hold (e.g. SCA31 expansions with hundreds of copies). The sum
+        // stops as soon as it passes that room, so a row with many runs or long
+        // k-mers costs only the labels that could have fit.
+        let room_px = plot_px * tier_budget as f64;
+        let mut total_label_px = 0.0;
+        for r in runs.iter().filter(|r| r.letter != '@') {
+            if let Some(k) = motifs_map.get(&r.letter) {
+                let label = format!("({}){}", k, r.count);
+                total_label_px +=
+                    computed
+                        .fonts
+                        .measure_text_width(&label, font_px, FontStyle::Regular);
+                if total_label_px > room_px {
+                    break;
+                }
+            }
+        }
 
-        if total_label_px > plot_px * tier_budget as f64 {
+        if total_label_px > room_px {
             out.push(NotationPlacement {
                 anchor_y,
                 upward,
@@ -4531,7 +4649,8 @@ fn add_strip_points(
             stroke_width,
         );
     };
-    let tooltip_labels_opt: Option<Vec<String>> = tooltip_labels.map(|s| s.to_vec());
+    // Borrowed: this runs once per group, and copying the whole label list each time made
+    // tooltips quadratic in the number of groups.
     let strip_extra = |v: f64| -> Option<String> {
         if computed.interactive {
             Some(format!(
@@ -4550,9 +4669,9 @@ fn add_strip_points(
                 } else {
                     (computed.map_x(x_center_data), computed.map_y(v))
                 };
-                let tip = tooltip(
+                let tip = tooltip_from(
                     show_tooltips || computed.interactive,
-                    &tooltip_labels_opt,
+                    tooltip_labels,
                     label_offset + j,
                     || format!("{}: {:.2}", group_label, v),
                 );
@@ -4606,9 +4725,9 @@ fn add_strip_points(
                 } else {
                     (computed.map_x(x_center_data + offset), computed.map_y(v))
                 };
-                let tip = tooltip(
+                let tip = tooltip_from(
                     show_tooltips || computed.interactive,
-                    &tooltip_labels_opt,
+                    tooltip_labels,
                     label_offset + j,
                     || format!("{}: {:.2}", group_label, v),
                 );
@@ -4657,9 +4776,9 @@ fn add_strip_points(
                 for (j, &v) in values.iter().enumerate() {
                     let cx = computed.map_x(v);
                     let cy = cy_center + y_offsets[j].clamp(-max_offset, max_offset);
-                    let tip = tooltip(
+                    let tip = tooltip_from(
                         show_tooltips || computed.interactive,
-                        &tooltip_labels_opt,
+                        tooltip_labels,
                         label_offset + j,
                         || format!("{}: {:.2}", group_label, v),
                     );
@@ -4705,9 +4824,9 @@ fn add_strip_points(
                 let cx_center = computed.map_x(x_center_data);
                 for (j, &v) in values.iter().enumerate() {
                     let cx = cx_center + x_offsets[j].clamp(-max_offset, max_offset);
-                    let tip = tooltip(
+                    let tip = tooltip_from(
                         show_tooltips || computed.interactive,
-                        &tooltip_labels_opt,
+                        tooltip_labels,
                         label_offset + j,
                         || format!("{}: {:.2}", group_label, v),
                     );
@@ -4808,7 +4927,7 @@ fn draw_3d_box(
     );
 
     let view_dir = proj.view_direction();
-    let grid_n = cfg.grid_lines;
+    let grid_n = capped_count(scene, "3D grid_lines", cfg.grid_lines);
 
     // ── Box edges ──────────────────────────────────────────────────────
     #[derive(Clone, Copy)]
@@ -5448,12 +5567,21 @@ fn add_surface3d(
         avg_z: f64,
     }
 
-    let mut faces: Vec<Face> = Vec::with_capacity((nrows - 1) * (ncols - 1));
+    // A face needs its corners in rows i and i + 1, so in a ragged `z_data`
+    // the faces of a row pair stop at the shorter row. Looping to the first
+    // row's length instead made the work rows x first-row length, however
+    // little data the other rows held.
+    let faces_in = |i: usize| {
+        s.z_data[i]
+            .len()
+            .min(s.z_data[i + 1].len())
+            .min(ncols)
+            .saturating_sub(1)
+    };
+    let mut faces: Vec<Face> = Vec::with_capacity((0..nrows - 1).map(faces_in).sum());
 
     for i in 0..nrows - 1 {
-        for j in 0..ncols - 1 {
-            // A row shorter than the first (ragged `z_data`) has missing
-            // corners: give them NaN so the face is skipped below.
+        for j in 0..faces_in(i) {
             let z = |r: usize, c: usize| s.z_data[r].get(c).copied().unwrap_or(f64::NAN);
             let corners_data = [
                 (s.x_at(j), s.y_at(i), z(i, j)),
@@ -5890,11 +6018,7 @@ fn add_survival(
     }
 
     let cat10 = Palette::category10();
-    let t_max = sp
-        .groups
-        .iter()
-        .flat_map(|g| g.times.iter().copied())
-        .fold(0.0_f64, f64::max);
+    let t_max = crate::plot::survival::max_time(&sp.groups);
     if t_max <= 0.0 {
         return;
     }
@@ -6093,11 +6217,7 @@ fn add_survival_risk_table(
     use crate::plot::survival::n_at_risk;
     use crate::render::palette::Palette;
     let cat10 = Palette::category10();
-    let t_max = sp
-        .groups
-        .iter()
-        .flat_map(|g| g.times.iter().copied())
-        .fold(0.0_f64, f64::max);
+    let t_max = crate::plot::survival::max_time(&sp.groups);
 
     let rh = computed
         .fonts
@@ -6529,7 +6649,10 @@ fn add_slope(sp: &crate::plot::slope::SlopePlot, scene: &mut Scene, computed: &C
                             s.to_string()
                         }
                     }
-                    SlopeValueFormat::Fixed(prec) => format!("{:.*}", prec, v),
+                    SlopeValueFormat::Fixed(prec) => {
+                        let prec = (*prec).min(crate::render::layout::MAX_FIXED_DECIMALS);
+                        format!("{:.*}", prec, v)
+                    }
                     SlopeValueFormat::Integer => format!("{:.0}", v),
                 }
             };
@@ -6926,7 +7049,8 @@ fn add_parallel(pp: &ParallelPlot, scene: &mut Scene, computed: &ComputedLayout)
     // ── Group color mapping ────────────────────────────────────────────────────
     let groups = pp.groups();
     let has_groups = !groups.is_empty();
-    let group_idx = |g: &str| -> usize { groups.iter().position(|x| x == g).unwrap_or(0) };
+    let group_index = crate::plot::first_seen::first_index(&groups);
+    let group_idx = |g: &str| -> usize { group_index.get(g).copied().unwrap_or(0) };
 
     // ── Build path string (straight or bezier) ─────────────────────────────────
     let build_path = |pts: &[(f64, f64)]| -> String {
@@ -6960,19 +7084,15 @@ fn add_parallel(pp: &ParallelPlot, scene: &mut Scene, computed: &ComputedLayout)
         if row.values.len() < n_axes {
             continue;
         }
-        let row_group_idx = if has_groups {
-            row.group.as_deref().map(group_idx).unwrap_or(0)
+        let row_group = if has_groups {
+            row.group.as_deref().map(group_idx)
         } else {
-            0
+            None
         };
-        let color_str = if has_groups {
-            if let Some(ref g) = row.group {
-                pp.color_for_group_idx(group_idx(g))
-            } else {
-                pp.color.clone()
-            }
-        } else {
-            pp.color.clone()
+        let row_group_idx = row_group.unwrap_or(0);
+        let color_str = match row_group {
+            Some(gi) => pp.color_for_group_idx(gi),
+            None => pp.color.clone(),
         };
         let (stroke, stroke_dasharray) = if computed.bw_mode {
             (
@@ -7003,22 +7123,32 @@ fn add_parallel(pp: &ParallelPlot, scene: &mut Scene, computed: &ComputedLayout)
 
     // ── Group mean lines ────────────────────────────────────────────────────────
     if pp.show_mean && has_groups {
-        for (gi, g) in groups.iter().enumerate() {
-            let group_rows: Vec<&ParallelRow> = pp
-                .rows
-                .iter()
-                .filter(|r| r.group.as_deref() == Some(g.as_str()) && r.values.len() >= n_axes)
-                .collect();
-            if group_rows.is_empty() {
+        // Sum each group's rows in one pass, in row order, so the sums are the same as
+        // adding up each group's rows separately.
+        let mut sums: Vec<Vec<f64>> = vec![Vec::new(); groups.len()];
+        let mut counts: Vec<usize> = vec![0; groups.len()];
+        for r in &pp.rows {
+            if r.values.len() < n_axes {
+                continue;
+            }
+            let Some(gi) = r.group.as_deref().and_then(|g| group_index.get(g).copied()) else {
+                continue;
+            };
+            if sums[gi].is_empty() {
+                // `Iterator::sum` for f64 starts from -0.0, so this does too.
+                sums[gi] = vec![-0.0; n_axes];
+            }
+            for (s, &v) in sums[gi].iter_mut().zip(&r.values) {
+                *s += v;
+            }
+            counts[gi] += 1;
+        }
+        for (gi, (sum, &count)) in sums.iter().zip(&counts).enumerate() {
+            if count == 0 {
                 continue;
             }
 
-            let means: Vec<f64> = (0..n_axes)
-                .map(|ai| {
-                    let sum: f64 = group_rows.iter().map(|r| r.values[ai]).sum();
-                    sum / group_rows.len() as f64
-                })
-                .collect();
+            let means: Vec<f64> = sum.iter().map(|s| s / count as f64).collect();
 
             let pts: Vec<(f64, f64)> = means
                 .iter()
@@ -8029,6 +8159,7 @@ fn add_venn(vp: &VennPlot, scene: &mut Scene, computed: &ComputedLayout) {
 
 fn add_raincloud(rp: &RaincloudPlot, scene: &mut Scene, computed: &ComputedLayout) {
     use crate::render::palette::Palette;
+    warn_kde_samples(scene, "raincloud kde_samples", rp.kde_samples);
 
     let n = rp.groups.len();
     if n == 0 {
@@ -8067,7 +8198,7 @@ fn add_raincloud(rp: &RaincloudPlot, scene: &mut Scene, computed: &ComputedLayou
 
             // ── CLOUD (horizontal half-violin) ────────────────────────────────
             if rp.show_cloud {
-                let h = rp.bandwidth.unwrap_or_else(|| {
+                let h = render_utils::usable_bandwidth(rp.bandwidth).unwrap_or_else(|| {
                     render_utils::silverman_bandwidth(&group.values) * rp.bandwidth_scale
                 });
                 let all_kde = render_utils::simple_kde(&group.values, h, rp.kde_samples);
@@ -8258,7 +8389,7 @@ fn add_raincloud(rp: &RaincloudPlot, scene: &mut Scene, computed: &ComputedLayou
 
         // ── CLOUD (half-violin) ───────────────────────────────────────────────
         if rp.show_cloud {
-            let h = rp.bandwidth.unwrap_or_else(|| {
+            let h = render_utils::usable_bandwidth(rp.bandwidth).unwrap_or_else(|| {
                 render_utils::silverman_bandwidth(&group.values) * rp.bandwidth_scale
             });
             let all_kde = render_utils::simple_kde(&group.values, h, rp.kde_samples);
@@ -8480,23 +8611,76 @@ fn euclidean_dist_matrix(data: &[Vec<f64>]) -> Vec<Vec<f64>> {
     dm
 }
 
+/// Relative spread below which a row or column is treated as constant when
+/// z-scoring: values that differ from their mean by at most this fraction of
+/// it are rounding error (0.1 + 0.2 against 0.3), not data.
+const ZSCORE_REL_TOL: f64 = 1e-12;
+
+/// Mean and population standard deviation of the finite values, for z-scores.
+///
+/// Non-finite values are left out. The deviation is computed scaled by the
+/// largest deviation so tiny (1e-20) and huge values don't underflow or
+/// overflow when squared. The deviation is 0 when there are no finite values,
+/// they are all equal, or they spread by no more than [`ZSCORE_REL_TOL`] of the
+/// mean; callers then give every finite value a z-score of 0.
+fn zscore_values(values: impl Iterator<Item = f64> + Clone) -> (f64, f64) {
+    let mut count = 0usize;
+    let mut sum = 0.0f64;
+    for v in values.clone() {
+        if v.is_finite() {
+            count += 1;
+            sum += v;
+        }
+    }
+    if count == 0 {
+        return (0.0, 0.0);
+    }
+    let n = count as f64;
+    let mean = sum / n;
+    let mut max_dev = 0.0f64;
+    for v in values.clone() {
+        if v.is_finite() {
+            let d = (v - mean).abs();
+            if d > max_dev {
+                max_dev = d;
+            }
+        }
+    }
+    if max_dev == 0.0 || !max_dev.is_finite() || max_dev <= ZSCORE_REL_TOL * mean.abs() {
+        return (mean, 0.0);
+    }
+    let var_scaled = values
+        .filter(|v| v.is_finite())
+        .map(|v| {
+            let s = (v - mean) / max_dev;
+            s * s
+        })
+        .sum::<f64>()
+        / n;
+    (mean, max_dev * var_scaled.sqrt())
+}
+
 pub(crate) fn apply_normalization(data: Vec<Vec<f64>>, norm: &ClustermapNorm) -> Vec<Vec<f64>> {
     match norm {
         ClustermapNorm::None => data,
         ClustermapNorm::RowZScore => data
             .into_iter()
             .map(|row| {
-                let n = row.len() as f64;
-                if n == 0.0 {
+                if row.is_empty() {
                     return row;
                 }
-                let mean = row.iter().sum::<f64>() / n;
-                let std = (row.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / n).sqrt();
-                if std < f64::EPSILON {
-                    row.iter().map(|_| 0.0).collect()
-                } else {
-                    row.iter().map(|&v| (v - mean) / std).collect()
-                }
+                let (mean, std) = zscore_values(row.iter().copied());
+                row.into_iter()
+                    .map(|v| {
+                        if !v.is_finite() {
+                            f64::NAN
+                        } else if std == 0.0 {
+                            0.0
+                        } else {
+                            (v - mean) / std
+                        }
+                    })
+                    .collect()
             })
             .collect(),
         ClustermapNorm::ColZScore => {
@@ -8507,21 +8691,40 @@ pub(crate) fn apply_normalization(data: Vec<Vec<f64>>, norm: &ClustermapNorm) ->
             let n_rows = data.len();
             let mut result = data.clone();
             for c in 0..n_cols {
-                let col: Vec<f64> = data.iter().map(|r| r[c]).collect();
-                let mean = col.iter().sum::<f64>() / n_rows as f64;
-                let std =
-                    (col.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / n_rows as f64).sqrt();
+                let (mean, std) = zscore_values(data.iter().map(|r| r[c]));
                 for r in 0..n_rows {
-                    result[r][c] = if std < f64::EPSILON {
+                    let v = data[r][c];
+                    result[r][c] = if !v.is_finite() {
+                        f64::NAN
+                    } else if std == 0.0 {
                         0.0
                     } else {
-                        (data[r][c] - mean) / std
+                        (v - mean) / std
                     };
                 }
             }
             result
         }
     }
+}
+
+/// Index of the first value in `unique` within 1e-10 of `acc`, or 0 if none
+/// is. `unique` is sorted with NaN last and its neighbours are at least 1e-10
+/// apart, so a binary search finds a window a little wider than 1e-10 and only
+/// the few values in it are checked. A linear search per node made the
+/// dendrogram quadratic in the node count.
+fn dendrogram_stem_rank(unique: &[f64], acc: f64) -> usize {
+    if !acc.is_finite() {
+        // Infinity minus infinity and anything minus NaN are NaN, so nothing
+        // is within 1e-10.
+        return 0;
+    }
+    let start = unique.partition_point(|&u| u < acc - 4e-10);
+    unique[start..]
+        .iter()
+        .take_while(|&&u| u <= acc + 4e-10)
+        .position(|&u| (u - acc).abs() < 1e-10)
+        .map_or(0, |i| start + i)
 }
 
 /// Draw a rectangular-style phylogram dendrogram hanging leftward from the
@@ -8596,11 +8799,7 @@ fn draw_row_dendrogram(
         let d_frac = if nodes[id].children.is_empty() {
             1.0
         } else {
-            let rank = internal_unique
-                .iter()
-                .position(|&u| (u - acc_dist[id]).abs() < 1e-10)
-                .unwrap_or(0);
-            rank as f64 / n_int as f64
+            dendrogram_stem_rank(&internal_unique, acc_dist[id]) as f64 / n_int as f64
         };
         hm_x - row_dend_draw_w + d_frac * row_dend_draw_w
     };
@@ -8722,11 +8921,7 @@ fn draw_col_dendrogram(
         let d_frac = if nodes[id].children.is_empty() {
             1.0
         } else {
-            let rank = internal_unique
-                .iter()
-                .position(|&u| (u - acc_dist[id]).abs() < 1e-10)
-                .unwrap_or(0);
-            rank as f64 / n_int as f64
+            dendrogram_stem_rank(&internal_unique, acc_dist[id]) as f64 / n_int as f64
         };
         mt + 5.0 + d_frac * col_dend_draw_h
     };
@@ -8824,11 +9019,9 @@ impl ClustermapFrame {
 }
 
 pub(crate) fn clustermap_frame(cm: &Clustermap, tsf: f64, fonts: &FontSet) -> ClustermapFrame {
-    let (n_rows, n_cols) = cm.dims();
-    let numeric = cm.categorical_data.is_none();
     // Same conditions as the tree building in `add_clustermap`.
-    let has_row_tree = cm.row_tree.is_some() || (numeric && cm.cluster_rows && n_rows >= 2);
-    let has_col_tree = cm.col_tree.is_some() || (numeric && cm.cluster_cols && n_cols >= 2);
+    let has_row_tree = cm.row_tree.is_some() || cm.clusters(true);
+    let has_col_tree = cm.col_tree.is_some() || cm.clusters(false);
     let row_dend_w = if has_row_tree {
         cm.row_dendrogram_width
     } else {
@@ -8851,7 +9044,11 @@ pub(crate) fn clustermap_frame(cm: &Clustermap, tsf: f64, fonts: &FontSet) -> Cl
     let row_label_w = widest(&cm.row_labels)
         .map(|w| (w + 10.0).clamp(30.0, 200.0))
         .unwrap_or(0.0);
-    let rot = cm.col_label_rotation.abs().clamp(0.0, 90.0);
+    let rot = if cm.col_label_rotation.is_finite() {
+        cm.col_label_rotation.abs().clamp(0.0, 90.0)
+    } else {
+        45.0
+    };
     let (sin_r, cos_r) = rot.to_radians().sin_cos();
     // Band for the column labels: the widest label's reach away from the body at this slant,
     // plus the text height across it and a gap either side.
@@ -8933,9 +9130,92 @@ pub(crate) fn clustermap_frame(cm: &Clustermap, tsf: f64, fonts: &FontSet) -> Cl
     }
 }
 
-fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout) {
-    use crate::plot::phylo::post_order_dfs;
+/// The matrix indices of one clustermap axis in tree leaf order, and the tree
+/// to draw as its dendrogram.
+///
+/// A computed (UPGMA) tree's leaf `i` is index `i`. A supplied tree's leaves
+/// are matched to the axis labels. When a label repeats, its leaves take the
+/// rows (or columns) with that label in data order, and each index is used
+/// once, so a tree whose leaves repeat a label more often than the axis does
+/// can't make the body longer than the axis (it used to give leaves x leaves
+/// cells). The dendrogram places
+/// every leaf one cell apart, so when a supplied tree has leaves that match no
+/// label, or repeat one, it no longer lines up with the body: it is not drawn
+/// and a `clustermap.tree_mismatch` warning is added. Without a tree the axis
+/// keeps data order.
+fn clustermap_leaf_order(
+    tree: Option<(Vec<crate::plot::phylo::PhyloNode>, usize)>,
+    supplied: bool,
+    labels: &[String],
+    n: usize,
+    what: &str,
+    scene: &mut Scene,
+) -> (
+    Vec<usize>,
+    Option<(Vec<crate::plot::phylo::PhyloNode>, usize)>,
+) {
+    let Some((nodes, root)) = tree else {
+        return ((0..n).collect(), None);
+    };
+    let leaves: Vec<usize> = crate::plot::phylo::post_order_dfs(root, &nodes)
+        .into_iter()
+        .filter(|&id| nodes[id].children.is_empty())
+        .collect();
+    if !supplied {
+        let order = leaves.iter().copied().filter(|&id| id < n).collect();
+        return (order, Some((nodes, root)));
+    }
+    // Indices for each label in data order; each leaf takes the next unused one.
+    let mut label_to_idx: HashMap<&str, std::collections::VecDeque<usize>> = HashMap::new();
+    for (i, s) in labels.iter().take(n).enumerate() {
+        label_to_idx.entry(s.as_str()).or_default().push_back(i);
+    }
+    let mut order = Vec::with_capacity(leaves.len().min(n));
+    for &id in &leaves {
+        if let Some(i) = nodes[id]
+            .label
+            .as_deref()
+            .and_then(|l| label_to_idx.get_mut(l)?.pop_front())
+        {
+            order.push(i);
+        }
+    }
+    if order.len() == leaves.len() {
+        return (order, Some((nodes, root)));
+    }
+    scene.warn(
+        "clustermap.tree_mismatch",
+        format!(
+            "clustermap {what} tree has {} leaves but only {} could be matched to {what} labels; \
+             its dendrogram is not drawn",
+            leaves.len(),
+            order.len()
+        ),
+    );
+    (order, None)
+}
 
+/// Labels that appear more than once in `labels`, each listed once, in order
+/// of first appearance.
+fn repeated_labels(labels: &[String]) -> Vec<&str> {
+    let mut seen: HashMap<&str, bool> = HashMap::new();
+    let mut repeated = Vec::new();
+    for l in labels {
+        match seen.get_mut(l.as_str()) {
+            None => {
+                seen.insert(l.as_str(), false);
+            }
+            Some(listed) => {
+                if !std::mem::replace(listed, true) {
+                    repeated.push(l.as_str());
+                }
+            }
+        }
+    }
+    repeated
+}
+
+fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout) {
     // Work on a copy with a consistent shape when rows are ragged or the label
     // lists don't match the matrix (see `Clustermap::shape_fixed`).
     let fixed = cm.shape_fixed();
@@ -8973,10 +9253,45 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
         .map(|s| s.as_str())
         .collect();
 
+    for (rows, what) in [(true, "rows"), (false, "columns")] {
+        if let Some(n) = cm.clustering_skipped(rows) {
+            scene.warn(
+                "clustermap.not_clustered",
+                format!(
+                    "clustermap has {n} {what}, more than the {} that are clustered; \
+                     they are kept in data order",
+                    crate::plot::clustermap::MAX_CLUSTER_LEAVES
+                ),
+            );
+        }
+    }
+
+    // Rows or columns that share a label are all kept and drawn; the warning
+    // is there because a repeated gene or sample name is often a data mistake.
+    for (labels, what) in [(&cm.row_labels, "row"), (&cm.col_labels, "column")] {
+        let repeated = labels.as_deref().map(repeated_labels).unwrap_or_default();
+        if let Some(first) = repeated.first() {
+            let more = match repeated.len() {
+                1 => String::new(),
+                n => format!(" and {} more", n - 1),
+            };
+            scene.warn(
+                "clustermap.duplicate_labels",
+                format!(
+                    "clustermap {what} labels repeat ('{first}'{more}); every {what} is kept, \
+                     and a supplied {what} tree's leaves with that label take them in data order"
+                ),
+            );
+        }
+    }
+
     let row_tree: Option<(Vec<crate::plot::phylo::PhyloNode>, usize)> =
         if let Some(ref tree) = cm.row_tree {
-            Some((tree.nodes.clone(), tree.root))
-        } else if numeric && cm.cluster_rows && n_rows >= 2 {
+            // The fields are public, so the nodes may not form a tree. Order
+            // and draw from the same trimmed copy the phylo renderer uses.
+            let proper = crate::plot::phylo::as_proper_tree(tree);
+            Some((proper.nodes, proper.root))
+        } else if cm.clusters(true) {
             let dist = euclidean_dist_matrix(&cm.data);
             Some(render_utils::upgma(&row_label_strs, &dist))
         } else {
@@ -8985,8 +9300,11 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
 
     let col_tree: Option<(Vec<crate::plot::phylo::PhyloNode>, usize)> =
         if let Some(ref tree) = cm.col_tree {
-            Some((tree.nodes.clone(), tree.root))
-        } else if numeric && cm.cluster_cols && n_cols >= 2 {
+            // The fields are public, so the nodes may not form a tree. Order
+            // and draw from the same trimmed copy the phylo renderer uses.
+            let proper = crate::plot::phylo::as_proper_tree(tree);
+            Some((proper.nodes, proper.root))
+        } else if cm.clusters(false) {
             let transposed: Vec<Vec<f64>> = (0..n_cols)
                 .map(|j| (0..n_rows).map(|i| cm.data[i][j]).collect())
                 .collect();
@@ -8998,47 +9316,24 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
 
     // ── Step 2: Leaf order → data permutation ────────────────────────────────
 
-    let row_perm: Vec<usize> = if let Some((ref nodes, root)) = row_tree {
-        let labels = cm.row_labels.as_ref().unwrap_or(&default_row_labels);
-        let label_to_idx: HashMap<&str, usize> = labels
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (s.as_str(), i))
-            .collect();
-        post_order_dfs(root, nodes)
-            .into_iter()
-            .filter(|&id| nodes[id].children.is_empty())
-            .filter_map(|id| {
-                nodes[id]
-                    .label
-                    .as_deref()
-                    .and_then(|l| label_to_idx.get(l).copied())
-            })
-            .collect()
-    } else {
-        (0..n_rows).collect()
-    };
-
-    let col_perm: Vec<usize> = if let Some((ref nodes, root)) = col_tree {
-        let labels = cm.col_labels.as_ref().unwrap_or(&default_col_labels);
-        let label_to_idx: HashMap<&str, usize> = labels
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (s.as_str(), i))
-            .collect();
-        post_order_dfs(root, nodes)
-            .into_iter()
-            .filter(|&id| nodes[id].children.is_empty())
-            .filter_map(|id| {
-                nodes[id]
-                    .label
-                    .as_deref()
-                    .and_then(|l| label_to_idx.get(l).copied())
-            })
-            .collect()
-    } else {
-        (0..n_cols).collect()
-    };
+    let row_labels_full = cm.row_labels.as_ref().unwrap_or(&default_row_labels);
+    let col_labels_full = cm.col_labels.as_ref().unwrap_or(&default_col_labels);
+    let (row_perm, row_tree) = clustermap_leaf_order(
+        row_tree,
+        cm.row_tree.is_some(),
+        row_labels_full,
+        n_rows,
+        "row",
+        scene,
+    );
+    let (col_perm, col_tree) = clustermap_leaf_order(
+        col_tree,
+        cm.col_tree.is_some(),
+        col_labels_full,
+        n_cols,
+        "column",
+        scene,
+    );
 
     // Reorder the cell matrix: numeric values, or category text in categorical mode.
     let data: Vec<Vec<f64>> = if numeric {
@@ -9075,9 +9370,11 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
     // ── Step 3: Normalization ─────────────────────────────────────────────────
     let data = apply_normalization(data, &cm.normalization);
 
+    // Range over finite values: non-finite cells are drawn as missing, and an
+    // infinite one would otherwise flatten every other cell to one colour.
     let mut v_min = f64::INFINITY;
     let mut v_max = f64::NEG_INFINITY;
-    for &v in data.iter().flatten() {
+    for &v in data.iter().flatten().filter(|v| v.is_finite()) {
         if v < v_min {
             v_min = v;
         }
@@ -9085,8 +9382,14 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
             v_max = v;
         }
     }
-    let norm_val =
-        |v: f64| -> f64 { ((v - v_min) / (v_max - v_min + f64::EPSILON)).clamp(0.0, 1.0) };
+    let span = v_max - v_min;
+    let norm_val = |v: f64| -> f64 {
+        if !span.is_finite() || span <= 0.0 {
+            0.0
+        } else {
+            ((v - v_min) / span).clamp(0.0, 1.0)
+        }
+    };
     // Colour of the cell at (row, col) in display order, by gradient, category or bin.
     let cell_entries = cm.cell_legend_group().map(|(_, e)| e).unwrap_or_default();
     let cell_colors = crate::plot::clustermap::CategoryColors::new(&cell_entries);
@@ -9098,6 +9401,8 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
                 map.bin_of(data[row_k][col_k])
                     .map_or(crate::plot::clustermap::NA_COLOR, |b| b.color.as_str()),
             )
+        } else if !data[row_k][col_k].is_finite() {
+            Color::from(crate::plot::clustermap::NA_COLOR)
         } else {
             Color::from(cmap.map(norm_val(data[row_k][col_k])))
         }
@@ -9105,7 +9410,16 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
     // Text for a cell's value label and tooltip.
     let cell_text = |row_k: usize, col_k: usize| -> String {
         if numeric {
-            format!("{:.2}", data[row_k][col_k])
+            let v = data[row_k][col_k];
+            if v.is_finite() {
+                format!("{v:.2}")
+            } else {
+                cm.cell_style
+                    .na_label
+                    .as_deref()
+                    .unwrap_or("NA")
+                    .to_string()
+            }
         } else {
             cat_data[row_k][col_k].to_string()
         }
@@ -9135,8 +9449,8 @@ fn add_clustermap(cm: &Clustermap, scene: &mut Scene, computed: &ComputedLayout)
     // Drawn size of a cell (and of an annotation strip's cell) along a pitch: the pitch less
     // the cell gap, or 99% of it by default.
     let inset = |pitch: f64| match cm.cell_gap {
-        Some(g) => (pitch - g).max(0.0),
-        None => pitch * 0.99,
+        Some(g) if g.is_finite() && g >= 0.0 => (pitch - g).max(0.0),
+        _ => pitch * 0.99,
     };
 
     // ── Step 5: Row dendrogram ────────────────────────────────────────────────
@@ -11545,6 +11859,9 @@ pub fn render_brickplot(brickplot: &BrickPlot, layout: &Layout) -> Scene {
 
 fn add_density(dp: &DensityPlot, computed: &ComputedLayout, scene: &mut Scene, bw_idx: usize) {
     use render_utils::{silverman_bandwidth, simple_kde, simple_kde_reflect};
+    if dp.precomputed.is_none() {
+        warn_kde_samples(scene, "density kde_samples", dp.kde_samples);
+    }
 
     // Determine the (x, y) curve points
     let curve: Vec<(f64, f64)> = if let Some((xs, ys)) = &dp.precomputed {
@@ -11553,8 +11870,7 @@ fn add_density(dp: &DensityPlot, computed: &ComputedLayout, scene: &mut Scene, b
         if dp.data.len() < 2 {
             return;
         }
-        let bw = dp
-            .bandwidth
+        let bw = render_utils::usable_bandwidth(dp.bandwidth)
             .unwrap_or_else(|| silverman_bandwidth(&dp.data));
         let n = dp.data.len() as f64;
         let norm = 1.0 / (n * bw * (2.0 * std::f64::consts::PI).sqrt());
@@ -11778,13 +12094,22 @@ fn add_ecdf(ep: &crate::plot::ecdf::EcdfPlot, computed: &ComputedLayout, scene: 
         };
 
         // ── ECDF curve ────────────────────────────────────────────────────
-        if ep.smooth && n >= 2 {
+        // The smooth curve needs at least two samples to integrate; with
+        // fewer, or when the KDE gives fewer than two points, the step ECDF
+        // is drawn instead.
+        let pdf: Vec<(f64, f64)> = if ep.smooth && n >= 2 && ep.smooth_samples >= 2 {
+            warn_kde_samples(scene, "ecdf smooth_samples", ep.smooth_samples);
             // KDE-integrated smooth CDF
             let bw = silverman_bandwidth(&sorted);
             let norm = 1.0 / (n as f64 * bw * (2.0 * std::f64::consts::PI).sqrt());
-            let kde_pts = simple_kde(&sorted, bw, ep.smooth_samples);
-            let pdf: Vec<(f64, f64)> = kde_pts.into_iter().map(|(x, y)| (x, y * norm)).collect();
-
+            simple_kde(&sorted, bw, ep.smooth_samples)
+                .into_iter()
+                .map(|(x, y)| (x, y * norm))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if pdf.len() >= 2 {
             // Trapezoidal integration to get CDF
             let m = pdf.len();
             let mut cdf = vec![0.0f64; m];
@@ -11916,8 +12241,8 @@ fn add_qqplot(qp: &crate::plot::qq::QQPlot, computed: &ComputedLayout, scene: &m
         QQMode::Normal => {
             for (gi, group) in qp.groups.iter().enumerate() {
                 let color = resolve_color(group, gi);
-                let mut sorted = group.data.clone();
-                sorted.sort_by(|a, b| a.nan_cmp(b));
+                let mut sorted = group.finite_data();
+                sorted.sort_by(f64::total_cmp);
                 let n = sorted.len();
                 if n == 0 {
                     continue;
@@ -12149,6 +12474,7 @@ fn add_qqplot(qp: &crate::plot::qq::QQPlot, computed: &ComputedLayout, scene: &m
 fn add_ridgeline(rp: &RidgelinePlot, computed: &ComputedLayout, scene: &mut Scene) {
     use crate::render::palette::Palette;
     use render_utils::{silverman_bandwidth, simple_kde};
+    warn_kde_samples(scene, "ridgeline kde_samples", rp.kde_samples);
 
     let fallback = Palette::category10();
     let n = rp.groups.len();
@@ -12170,8 +12496,7 @@ fn add_ridgeline(rp: &RidgelinePlot, computed: &ComputedLayout, scene: &mut Scen
             .as_deref()
             .unwrap_or_else(|| &fallback[i % fallback.len()]);
 
-        let bw = rp
-            .bandwidth
+        let bw = render_utils::usable_bandwidth(rp.bandwidth)
             .unwrap_or_else(|| silverman_bandwidth(&group.values));
 
         let raw = simple_kde(&group.values, bw, rp.kde_samples);
@@ -12350,9 +12675,11 @@ fn add_dot_plot(dp: &DotPlot, scene: &mut Scene, computed: &ComputedLayout) {
     } else {
         dp.color_map.clone()
     };
+    let x_index = crate::plot::first_seen::first_index(&dp.x_categories);
+    let y_index = crate::plot::first_seen::first_index(&dp.y_categories);
     for (dpi, pt) in dp.points.iter().enumerate() {
-        let xi = dp.x_categories.iter().position(|c| c == &pt.x_cat);
-        let yi = dp.y_categories.iter().position(|c| c == &pt.y_cat);
+        let xi = x_index.get(pt.x_cat.as_str()).copied();
+        let yi = y_index.get(pt.y_cat.as_str()).copied();
 
         let (xi, yi) = match (xi, yi) {
             (Some(xi), Some(yi)) => (xi, yi),
@@ -12558,9 +12885,11 @@ fn add_diceplot(dp: &DicePlot, scene: &mut Scene, computed: &ComputedLayout) {
     }
 
     // ── Tiles and pips ───────────────────────────────────────────────────────────
+    let x_index = crate::plot::first_seen::first_index(&dp.x_categories);
+    let y_index = crate::plot::first_seen::first_index(&dp.y_categories);
     for pt in &dp.points {
-        let xi = dp.x_categories.iter().position(|c| c == &pt.x_cat);
-        let yi = dp.y_categories.iter().position(|c| c == &pt.y_cat);
+        let xi = x_index.get(pt.x_cat.as_str()).copied();
+        let yi = y_index.get(pt.y_cat.as_str()).copied();
         let (xi, yi) = match (xi, yi) {
             (Some(xi), Some(yi)) => (xi, yi),
             _ => continue,
@@ -13219,20 +13548,14 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
     for plot in plots {
         match plot {
             Plot::Bar(barplot) => {
-                if let Some(label) = barplot.legend_label.clone() {
-                    for (i, barval) in barplot
-                        .groups
-                        .first()
-                        .expect("BarPlot legend requires at least one group")
-                        .bars
-                        .iter()
-                        .enumerate()
-                    {
+                // One entry per bar of the first group that has a label. A
+                // plot with no groups, or with more or fewer labels than bars,
+                // gets entries only for the pairs that exist; add_bar warns.
+                if let (Some(labels), Some(first)) = (&barplot.legend_label, barplot.groups.first())
+                {
+                    for (label, barval) in labels.iter().zip(&first.bars) {
                         entries.push(LegendEntry {
-                            label: label
-                                .get(i)
-                                .expect("BarPlot legend label count does not match bar count")
-                                .to_string(),
+                            label: label.clone(),
                             color: barval.color.clone(),
                             shape: LegendShape::Rect,
                             dasharray: None,
@@ -13695,19 +14018,21 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                     let fallback = Palette::category10();
                     // One entry per unique group, seeded with palette then
                     // overwritten by any explicit node color in that group.
-                    let mut seen: Vec<String> = Vec::new();
+                    // `seen` maps each group to its entry's index in `entries`.
+                    let mut seen: std::collections::HashMap<&str, usize> =
+                        std::collections::HashMap::new();
                     let mut gi = 0usize;
                     for node in &net.nodes {
                         if let Some(ref g) = node.group {
-                            if !seen.contains(g) {
+                            if !seen.contains_key(g.as_str()) {
                                 let color = fallback[gi % fallback.len()].to_string();
+                                seen.insert(g, entries.len());
                                 entries.push(LegendEntry {
                                     label: g.clone(),
                                     color,
                                     shape: LegendShape::Circle,
                                     dasharray: None,
                                 });
-                                seen.push(g.clone());
                                 gi += 1;
                             }
                         }
@@ -13715,8 +14040,8 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                     // Overwrite palette swatches with explicit per-node colors.
                     for node in &net.nodes {
                         if let (Some(ref g), Some(ref c)) = (&node.group, &node.color) {
-                            if let Some(entry) = entries.iter_mut().rev().find(|e| &e.label == g) {
-                                entry.color = c.clone();
+                            if let Some(&i) = seen.get(g.as_str()) {
+                                entries[i].color = c.clone();
                             }
                         }
                     }
@@ -13755,8 +14080,13 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
             }
             Plot::PhyloTree(t) => {
                 if t.legend_label.is_some() {
+                    // An id outside `nodes` colours nothing in add_phylo_tree,
+                    // so it gets no legend entry either.
                     for (node_id, color) in &t.clade_colors {
-                        let label = t.nodes[*node_id]
+                        let Some(node) = t.nodes.get(*node_id) else {
+                            continue;
+                        };
+                        let label = node
                             .label
                             .clone()
                             .unwrap_or_else(|| format!("Node {}", node_id));
@@ -14198,7 +14528,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
             Plot::Waffle(wp) => {
                 if wp.legend_label.is_some() {
                     let total_val: f64 = wp.categories.iter().map(|c| c.value).sum();
-                    let n_cells = wp.rows * wp.cols;
+                    let n_cells = wp.drawable_cells().unwrap_or(0);
                     let cell_counts = waffle_largest_remainder(
                         &wp.categories.iter().map(|c| c.value).collect::<Vec<_>>(),
                         n_cells,
@@ -14814,14 +15144,7 @@ fn add_stacked_area(sa: &StackedAreaPlot, scene: &mut Scene, computed: &Computed
 
     // Precompute per-column totals for normalisation
     let totals: Vec<f64> = if sa.normalized {
-        (0..n)
-            .map(|i| {
-                sa.series
-                    .iter()
-                    .map(|s| s.get(i).copied().unwrap_or(0.0))
-                    .sum::<f64>()
-            })
-            .collect()
+        sa.column_totals()
     } else {
         vec![1.0; n]
     };
@@ -14835,8 +15158,14 @@ fn add_stacked_area(sa: &StackedAreaPlot, scene: &mut Scene, computed: &Computed
         let series = &sa.series[k];
         let color = sa.resolve_color(k).to_string();
 
+        // A series counts as 0 past its end, where its upper edge equals the
+        // lower one, so its band is drawn up to the first point past its end
+        // (where it closes) and no further. Drawing it across all of `x` cost
+        // x.len() per series however short the series was.
+        let m = (series.len() + 1).min(n);
+
         // Compute upper edge for this series
-        let upper: Vec<f64> = (0..n)
+        let upper: Vec<f64> = (0..m)
             .map(|i| {
                 let raw = series.get(i).copied().unwrap_or(0.0);
                 let t = totals[i].max(f64::EPSILON);
@@ -14844,10 +15173,10 @@ fn add_stacked_area(sa: &StackedAreaPlot, scene: &mut Scene, computed: &Computed
             })
             .collect();
 
-        let mut path = String::with_capacity(n * 32);
+        let mut path = String::with_capacity(m * 32);
         {
             let mut rb = ryu::Buffer::new();
-            for (i, &x) in sa.x.iter().enumerate() {
+            for (i, &x) in sa.x[..m].iter().enumerate() {
                 let sx = computed.map_x(x);
                 let sy = computed.map_y(upper[i]);
                 path.push(if i == 0 { 'M' } else { 'L' });
@@ -14857,7 +15186,7 @@ fn add_stacked_area(sa: &StackedAreaPlot, scene: &mut Scene, computed: &Computed
                 path.push_str(rb.format(round2(sy)));
                 path.push(' ');
             }
-            for i in (0..n).rev() {
+            for i in (0..m).rev() {
                 let sx = computed.map_x(sa.x[i]);
                 let sy = computed.map_y(lower[i]);
                 path.push_str("L ");
@@ -14882,9 +15211,9 @@ fn add_stacked_area(sa: &StackedAreaPlot, scene: &mut Scene, computed: &Computed
         );
 
         if sa.show_strokes {
-            let mut stroke_path = String::with_capacity(n * 16);
+            let mut stroke_path = String::with_capacity(m * 16);
             let mut rb = ryu::Buffer::new();
-            for (i, &x) in sa.x.iter().enumerate() {
+            for (i, &x) in sa.x[..m].iter().enumerate() {
                 let sx = computed.map_x(x);
                 let sy = computed.map_y(upper[i]);
                 stroke_path.push(if i == 0 { 'M' } else { 'L' });
@@ -14909,8 +15238,9 @@ fn add_stacked_area(sa: &StackedAreaPlot, scene: &mut Scene, computed: &Computed
             })));
         }
 
-        // Advance lower to current upper for the next series
-        lower[..n].copy_from_slice(&upper[..n]);
+        // Advance lower to current upper for the next series (past `m` the
+        // two are equal)
+        lower[..m].copy_from_slice(&upper);
     }
 }
 
@@ -15054,6 +15384,19 @@ fn add_streamgraph(
     scene: &mut Scene,
     computed: &ComputedLayout,
 ) {
+    use crate::plot::streamgraph::MAX_STREAM_CELLS;
+    if sg.cell_count() > MAX_STREAM_CELLS {
+        scene.warn(
+            "streamgraph.too_many_cells",
+            format!(
+                "streamgraph has {} series x {} x values = {} cells, over the limit of {MAX_STREAM_CELLS}; it is not drawn",
+                sg.series.len(),
+                sg.x.len(),
+                sg.cell_count()
+            ),
+        );
+        return;
+    }
     let geom = match sg.compute_geometry() {
         Some(g) => g,
         None => return,
@@ -15714,6 +16057,9 @@ fn add_contour(cp: &ContourPlot, scene: &mut Scene, computed: &ComputedLayout) {
         return;
     }
 
+    if cp.levels.is_empty() {
+        capped_count(scene, "contour n_levels", cp.n_levels);
+    }
     let levels = cp.effective_levels();
     if levels.is_empty() {
         return;
@@ -16129,23 +16475,37 @@ fn display_axes(sankey: &SankeyPlot, nodes_in_col: &[Vec<usize>]) -> Vec<Option<
         .collect()
 }
 
+/// For each display column `col`, the flow from each node in column
+/// `col - 1` to each node in `col`, summed in input order (index 0 is empty).
+/// `node_col[i]` is node `i`'s display column and `axes[col]` its alluvium
+/// axis. One pass over the links, or over each alluvium's steps, so the cost
+/// doesn't grow with columns times links on a long chain.
 fn left_pair_weights(
     sankey: &SankeyPlot,
-    left_members: &[usize],
-    right_members: &[usize],
-    left_axis: Option<usize>,
-    right_axis: Option<usize>,
-) -> HashMap<(usize, usize), f64> {
-    let mut weights = HashMap::new();
+    node_col: &[usize],
+    axes: &[Option<usize>],
+) -> Vec<HashMap<(usize, usize), f64>> {
+    let ncols = axes.len();
+    let mut weights: Vec<HashMap<(usize, usize), f64>> = vec![HashMap::new(); ncols];
+    let col_of = |node: usize| node_col.get(node).copied().unwrap_or(usize::MAX);
     if !sankey.alluvia.is_empty() {
-        if let (Some(left_axis), Some(right_axis)) = (left_axis, right_axis) {
-            for alluvium in &sankey.alluvia {
-                if left_axis < alluvium.nodes.len() && right_axis < alluvium.nodes.len() {
-                    let src = alluvium.nodes[left_axis];
-                    let dst = alluvium.nodes[right_axis];
-                    if left_members.contains(&src) && right_members.contains(&dst) {
-                        *weights.entry((src, dst)).or_insert(0.0) += alluvium.value;
-                    }
+        // Column pairs with both axes set, by the alluvium length they need,
+        // so each alluvium visits only the pairs it reaches.
+        let mut pairs: Vec<(usize, usize, usize)> = (1..ncols)
+            .filter_map(|col| match (axes[col - 1], axes[col]) {
+                (Some(l), Some(r)) => Some((col, l, r)),
+                _ => None,
+            })
+            .collect();
+        pairs.sort_by_key(|&(col, l, r)| (l.max(r), col));
+        for alluvium in &sankey.alluvia {
+            let len = alluvium.nodes.len();
+            let reach = pairs.partition_point(|&(_, l, r)| l.max(r) < len);
+            for &(col, l, r) in &pairs[..reach] {
+                let src = alluvium.nodes[l];
+                let dst = alluvium.nodes[r];
+                if col_of(src) == col - 1 && col_of(dst) == col {
+                    *weights[col].entry((src, dst)).or_insert(0.0) += alluvium.value;
                 }
             }
         }
@@ -16153,8 +16513,11 @@ fn left_pair_weights(
     }
 
     for link in &sankey.links {
-        if left_members.contains(&link.source) && right_members.contains(&link.target) {
-            *weights.entry((link.source, link.target)).or_insert(0.0) += link.value;
+        let col = col_of(link.target);
+        if col >= 1 && col < ncols && col_of(link.source) == col - 1 {
+            *weights[col]
+                .entry((link.source, link.target))
+                .or_insert(0.0) += link.value;
         }
     }
     weights
@@ -16187,30 +16550,50 @@ fn resolve_left_colors(
     }
 
     let axes = display_axes(sankey, nodes_in_col);
+    // Display column and position within it, per node. A node in no column
+    // gets usize::MAX and matches nothing.
+    let mut node_col = vec![usize::MAX; sankey.nodes.len()];
+    let mut node_pos = vec![usize::MAX; sankey.nodes.len()];
+    for (c, members) in nodes_in_col.iter().enumerate() {
+        for (p, &i) in members.iter().enumerate() {
+            if let Some(slot) = node_col.get_mut(i) {
+                *slot = c;
+                node_pos[i] = p;
+            }
+        }
+    }
+    let mut all_weights = left_pair_weights(sankey, &node_col, &axes);
     for col_idx in 1..nodes_in_col.len() {
-        let pair_weights = left_pair_weights(
-            sankey,
-            &nodes_in_col[col_idx - 1],
-            &nodes_in_col[col_idx],
-            axes[col_idx - 1],
-            axes[col_idx],
-        );
+        let pair_weights = std::mem::take(&mut all_weights[col_idx]);
+        // Parents with flow into each child, by parent position. Visiting
+        // only these, plus the first parent with no flow (weight 0), picks
+        // the same parent as visiting every parent in order: a tie goes to
+        // the earlier one, and later zero-weight parents can't beat it.
+        let mut flows: HashMap<usize, Vec<(usize, f64)>> = HashMap::new();
+        for (&(parent, child), &w) in &pair_weights {
+            flows.entry(child).or_default().push((node_pos[parent], w));
+        }
+        let parents = &nodes_in_col[col_idx - 1];
         for &node_idx in &nodes_in_col[col_idx] {
             if colors[node_idx].is_some() {
                 continue;
             }
+            let mut candidates = flows.remove(&node_idx).unwrap_or_default();
+            candidates.sort_by_key(|&(pos, _)| pos);
+            let first_without = (0..parents.len())
+                .find(|p| candidates.binary_search_by_key(p, |&(pos, _)| pos).is_err());
+            if let Some(p) = first_without {
+                let at = candidates.partition_point(|&(pos, _)| pos < p);
+                candidates.insert(at, (p, 0.0));
+            }
             let mut total = 0.0;
             let mut best_parent = None;
             let mut best_weight = f64::NEG_INFINITY;
-            for &parent_idx in &nodes_in_col[col_idx - 1] {
-                let weight = pair_weights
-                    .get(&(parent_idx, node_idx))
-                    .copied()
-                    .unwrap_or(0.0);
+            for (pos, weight) in candidates {
                 total += weight;
                 if weight > best_weight {
                     best_weight = weight;
-                    best_parent = Some(parent_idx);
+                    best_parent = Some(parents[pos]);
                 }
             }
             let share = if total > 0.0 {
@@ -16281,9 +16664,23 @@ pub fn render_chord(chord: &ChordPlot, layout: &Layout) -> Scene {
 /// remaining links form a DAG, so one pass in topological order assigns every
 /// column, in O(nodes + links). Cycle links are still drawn; they just run
 /// backwards (or within a column).
-fn sankey_columns(sankey: &SankeyPlot) -> Vec<usize> {
+fn sankey_columns(sankey: &SankeyPlot) -> (Vec<usize>, bool) {
     let n = sankey.nodes.len();
     let mut col: Vec<Option<usize>> = sankey.nodes.iter().map(|nd| nd.column).collect();
+
+    // An explicit column at or past the node count can only leave columns
+    // empty, and the column count sizes per-column storage and work. Such
+    // columns are numbered by rank instead, keeping their order. Below that,
+    // columns (and any gaps between them) are kept as given.
+    let compacted = col.iter().flatten().any(|&c| c >= n);
+    if compacted {
+        let mut used: Vec<usize> = col.iter().flatten().copied().collect();
+        used.sort_unstable();
+        used.dedup();
+        for c in col.iter_mut().flatten() {
+            *c = used.binary_search(c).expect("every used column is listed");
+        }
+    }
 
     // Seed column 0 for nodes with no incoming links (pure sources).
     let mut has_incoming = vec![false; n];
@@ -16363,9 +16760,11 @@ fn sankey_columns(sankey: &SankeyPlot) -> Vec<usize> {
 
     // Nodes no seeded node reaches go in the column after the last assigned one.
     let max_assigned = col.iter().flatten().copied().max().unwrap_or(0);
-    col.into_iter()
+    let col = col
+        .into_iter()
         .map(|c| c.unwrap_or(max_assigned + 1))
-        .collect()
+        .collect();
+    (col, compacted)
 }
 
 fn add_sankey(sankey: &SankeyPlot, scene: &mut Scene, computed: &ComputedLayout) {
@@ -16376,7 +16775,16 @@ fn add_sankey(sankey: &SankeyPlot, scene: &mut Scene, computed: &ComputedLayout)
     let n = sankey.nodes.len();
 
     // ── Step 1: Column assignment ──
-    let mut col = sankey_columns(sankey);
+    let (mut col, compacted) = sankey_columns(sankey);
+    if compacted {
+        scene.warn(
+            "sankey.columns_compacted",
+            format!(
+                "sankey node columns go past the node count ({n}); the columns \
+                 used are numbered in order from 0, and empty ones are left out"
+            ),
+        );
+    }
     let n_cols = col.iter().copied().max().unwrap_or(0) + 1;
 
     // ── Step 2: Node flow totals ──
@@ -16397,7 +16805,43 @@ fn add_sankey(sankey: &SankeyPlot, scene: &mut Scene, computed: &ComputedLayout)
     for i in 0..n {
         nodes_in_col[col[i]].push(i);
     }
-    if sankey.node_order != SankeyNodeOrder::Input {
+    let order_cells = n_cols.saturating_mul(sankey.alluvia.len());
+    let skip_order = sankey.node_order != SankeyNodeOrder::Input
+        && (n > crate::plot::sankey::MAX_CROSSING_REDUCTION_NODES
+            || order_cells > crate::plot::sankey::MAX_CROSSING_REDUCTION_CELLS);
+    if skip_order {
+        let reason = if n > crate::plot::sankey::MAX_CROSSING_REDUCTION_NODES {
+            format!(
+                "it has {n} nodes, more than the {}",
+                crate::plot::sankey::MAX_CROSSING_REDUCTION_NODES
+            )
+        } else {
+            format!(
+                "it has {order_cells} axis x alluvium cells, more than the {}",
+                crate::plot::sankey::MAX_CROSSING_REDUCTION_CELLS
+            )
+        };
+        scene.warn(
+            "sankey.order_skipped",
+            format!(
+                "Sankey crossing reduction was skipped because {reason}; nodes keep input order"
+            ),
+        );
+    }
+    if sankey.node_order != SankeyNodeOrder::Input && !skip_order {
+        if !sankey.alluvia.is_empty() {
+            let tried =
+                crate::render::alluvial_order::rotations_to_scan(n, n_cols, sankey.alluvia.len());
+            if tried < n {
+                scene.warn(
+                    "sankey.order_partial",
+                    format!(
+                        "Sankey crossing reduction scored {tried} of {n} candidate orderings \
+                         to stay within its work limit"
+                    ),
+                );
+            }
+        }
         let node_sort_keys: Vec<String> = if let Some(axis_names) = sankey.axis_names.as_ref() {
             sankey
                 .nodes
@@ -16519,6 +16963,8 @@ fn add_sankey(sankey: &SankeyPlot, scene: &mut Scene, computed: &ComputedLayout)
         (col[tgt], pos_in_col[tgt], pos_in_col[src])
     });
 
+    // Width of each node's label, measured once, for flow label placement.
+    let mut src_label_w: Vec<Option<f64>> = vec![None; n];
     for &li in link_order.iter() {
         let link = &sankey.links[li];
         let src = link.source;
@@ -16611,11 +17057,13 @@ fn add_sankey(sankey: &SankeyPlot, scene: &mut Scene, computed: &ComputedLayout)
             let src_label_right = if col[src] == 0 {
                 x_src + edge_margin // source label is on the LEFT; right is clear
             } else {
-                let label_w = computed.fonts.measure_text_width(
-                    &sankey.nodes[src].label,
-                    bs,
-                    FontStyle::Regular,
-                );
+                let label_w = *src_label_w[src].get_or_insert_with(|| {
+                    computed.fonts.measure_text_width(
+                        &sankey.nodes[src].label,
+                        bs,
+                        FontStyle::Regular,
+                    )
+                });
                 x_src + 6.0 + label_w + edge_margin
             };
             let clear_end = x_tgt - edge_margin;
@@ -17128,8 +17576,10 @@ fn add_legend_plot(lp: &LegendPlot, scene: &mut Scene, computed: &ComputedLayout
 
     let n_total = lp.entries.len();
 
-    // Apply entry limit: show (max-1) real entries + 1 overflow row.
-    let overflow = if let Some(limit) = lp.max_entries {
+    // Apply entry limit: show (max-1) real entries + 1 overflow row. A limit of
+    // 0 means no limit, and 0 columns means one.
+    let max_entries = lp.max_entries.filter(|&m| m > 0);
+    let overflow = if let Some(limit) = max_entries {
         if n_total > limit {
             n_total - (limit - 1)
         } else {
@@ -17138,15 +17588,14 @@ fn add_legend_plot(lp: &LegendPlot, scene: &mut Scene, computed: &ComputedLayout
     } else {
         0
     };
-    let entries_to_show = if overflow > 0 {
-        lp.max_entries.unwrap() - 1
-    } else {
-        n_total
+    let entries_to_show = match max_entries {
+        Some(limit) if overflow > 0 => limit - 1,
+        _ => n_total,
     };
     let n_display = entries_to_show + if overflow > 0 { 1 } else { 0 };
 
     // Auto-compute columns if not set, then bump up columns to fit within cell height.
-    let mut n_cols = lp.cols.unwrap_or_else(|| {
+    let mut n_cols = lp.cols.map(|c| c.max(1)).unwrap_or_else(|| {
         let label_w = computed.fonts.widest_text_width(
             lp.entries.iter().map(|e| e.label.as_str()),
             computed.body_size as f64,
@@ -19156,8 +19605,8 @@ fn add_polar(pp: &PolarPlot, scene: &mut Scene, computed: &ComputedLayout) {
     // Guard: range must be positive.
     let r_range = (r_max - r_min).max(f64::EPSILON);
 
-    let n_rings = pp.r_grid_lines.unwrap_or(4).max(1);
-    let n_div = pp.theta_divisions.max(2);
+    let n_rings = capped_count(scene, "polar r_grid_lines", pp.r_grid_lines.unwrap_or(4)).max(1);
+    let n_div = capped_count(scene, "polar theta_divisions", pp.theta_divisions).max(2);
 
     // Helper: convert (r_data, theta_deg) → (px, py)
     // Points with r_data < r_min are clamped to the centre.
@@ -19480,7 +19929,7 @@ fn add_ternary(tp: &TernaryPlot, scene: &mut Scene, computed: &ComputedLayout) {
         )
     };
 
-    let n = tp.grid_lines.max(1);
+    let n = capped_count(scene, "ternary grid_lines", tp.grid_lines).max(1);
 
     // ── Grid lines ────────────────────────────────────────────────────────────
     if tp.show_grid {
@@ -19716,8 +20165,9 @@ fn add_ternary(tp: &TernaryPlot, scene: &mut Scene, computed: &ComputedLayout) {
 
 /// Compute histogram bin counts for `data` over the range `[lo, hi]` with `n_bins` bins.
 /// Returns `(bin_start, bin_end, count)` for every bin.
+/// At most [`MAX_BINS`](crate::plot::histogram::MAX_BINS) bins are made.
 fn joint_histogram_bins(data: &[f64], lo: f64, hi: f64, n_bins: usize) -> Vec<(f64, f64, usize)> {
-    let n = n_bins.max(1);
+    let n = n_bins.clamp(1, crate::plot::histogram::MAX_BINS);
     let span = hi - lo;
     let bw = if span > 1e-12 { span / n as f64 } else { 1.0 };
     let mut counts = vec![0usize; n];
@@ -19761,6 +20211,16 @@ fn joint_draw_top_marginal(
 
         match &jp.marginal_type {
             MarginalType::Histogram => {
+                if jp.bins > crate::plot::histogram::MAX_BINS {
+                    let max = crate::plot::histogram::MAX_BINS;
+                    scene.warn(
+                        "count.capped",
+                        format!(
+                            "joint bins is {}, over the limit of {max}; {max} are drawn",
+                            jp.bins
+                        ),
+                    );
+                }
                 let bins = joint_histogram_bins(&xs, x_lo, x_hi, jp.bins);
                 let max_c = bins.iter().map(|b| b.2).max().unwrap_or(1).max(1) as f64;
                 for (b0, b1, count) in &bins {
@@ -19789,7 +20249,8 @@ fn joint_draw_top_marginal(
                 if xs.is_empty() {
                     continue;
                 }
-                let bw = jp.bandwidth.unwrap_or_else(|| silverman_bandwidth(&xs));
+                let bw = render_utils::usable_bandwidth(jp.bandwidth)
+                    .unwrap_or_else(|| silverman_bandwidth(&xs));
                 let pts = simple_kde(&xs, bw, 200);
                 // Clip pts to [x_lo, x_hi] and scale density to panel height
                 let in_range: Vec<_> = pts
@@ -19877,6 +20338,16 @@ fn joint_draw_right_marginal(
 
         match &jp.marginal_type {
             MarginalType::Histogram => {
+                if jp.bins > crate::plot::histogram::MAX_BINS {
+                    let max = crate::plot::histogram::MAX_BINS;
+                    scene.warn(
+                        "count.capped",
+                        format!(
+                            "joint bins is {}, over the limit of {max}; {max} are drawn",
+                            jp.bins
+                        ),
+                    );
+                }
                 let bins = joint_histogram_bins(&ys, y_lo, y_hi, jp.bins);
                 let max_c = bins.iter().map(|b| b.2).max().unwrap_or(1).max(1) as f64;
                 for (b0, b1, count) in &bins {
@@ -19907,7 +20378,8 @@ fn joint_draw_right_marginal(
                 if ys.is_empty() {
                     continue;
                 }
-                let bw = jp.bandwidth.unwrap_or_else(|| silverman_bandwidth(&ys));
+                let bw = render_utils::usable_bandwidth(jp.bandwidth)
+                    .unwrap_or_else(|| silverman_bandwidth(&ys));
                 let pts = simple_kde(&ys, bw, 200);
                 let in_range: Vec<_> = pts
                     .iter()
@@ -20683,6 +21155,16 @@ fn add_network(net: &NetworkPlot, scene: &mut Scene, computed: &ComputedLayout) 
         return;
     }
 
+    if let Some(n) = net.kamada_kawai_fallback() {
+        scene.warn(
+            "network.layout_fallback",
+            format!(
+                "a connected component has {n} nodes, more than the {} the Kamada-Kawai \
+                 layout handles; it is laid out with the force-directed layout",
+                crate::plot::network::MAX_KAMADA_KAWAI_NODES
+            ),
+        );
+    }
     let positions = net.compute_positions();
     let font_size = net.label_size.unwrap_or(computed.body_size);
 
@@ -20757,20 +21239,22 @@ fn add_network(net: &NetworkPlot, scene: &mut Scene, computed: &ComputedLayout) 
 
     // Build group→colour map, seeding with palette colors then overwriting
     // with any explicit node color set for that group.
+    // `group_pos` gives each group's index in `group_map` (first-seen order).
     let mut group_map: Vec<(String, String)> = Vec::new();
+    let mut group_pos: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     {
-        let mut gi = 0usize;
         for node in &net.nodes {
             if let Some(ref g) = node.group {
-                if !group_map.iter().any(|(gn, _)| gn == g) {
+                if !group_pos.contains_key(g.as_str()) {
+                    let gi = group_map.len();
+                    group_pos.insert(g, gi);
                     group_map.push((g.clone(), fallback[gi % fallback.len()].to_string()));
-                    gi += 1;
                 }
             }
         }
         for node in &net.nodes {
             if let (Some(ref g), Some(ref c)) = (&node.group, &node.color) {
-                if let Some(pos) = group_map.iter().position(|(gn, _)| gn == g) {
+                if let Some(&pos) = group_pos.get(g.as_str()) {
                     group_map[pos].1 = c.clone();
                 }
             }
@@ -20782,7 +21266,7 @@ fn add_network(net: &NetworkPlot, scene: &mut Scene, computed: &ComputedLayout) 
             return c.clone();
         }
         if let Some(ref g) = net.nodes[i].group {
-            if let Some(pos) = group_map.iter().position(|(gn, _)| gn == g) {
+            if let Some(&pos) = group_pos.get(g.as_str()) {
                 return group_map[pos].1.clone();
             }
         }
@@ -20792,7 +21276,7 @@ fn add_network(net: &NetworkPlot, scene: &mut Scene, computed: &ComputedLayout) 
     // nodes fall back to their own index (mirrors get_color's lookup order).
     let bw_idx = |i: usize| -> usize {
         if let Some(ref g) = net.nodes[i].group {
-            if let Some(pos) = group_map.iter().position(|(gn, _)| gn == g) {
+            if let Some(&pos) = group_pos.get(g.as_str()) {
                 return pos;
             }
         }
@@ -21368,6 +21852,7 @@ fn add_radar(rp: &crate::plot::radar::RadarPlot, scene: &mut Scene, computed: &C
     use std::f64::consts::PI;
 
     let n = rp.axes.len();
+    let grid_lines = capped_count(scene, "radar grid_lines", rp.grid_lines);
     if n < 3 {
         return;
     }
@@ -21474,8 +21959,8 @@ fn add_radar(rp: &crate::plot::radar::RadarPlot, scene: &mut Scene, computed: &C
         // radial axis's tick labels, so the whole loop runs inside one tick-font
         // group rather than opening a new one per ring.
         start_tick_font(scene, computed);
-        for k in 1..=rp.grid_lines {
-            let fr = k as f64 / rp.grid_lines as f64;
+        for k in 1..=grid_lines {
+            let fr = k as f64 / grid_lines as f64;
 
             let ring_d = if rp.circular_grid {
                 let r = round2(fr * radius);
@@ -21535,8 +22020,8 @@ fn add_radar(rp: &crate::plot::radar::RadarPlot, scene: &mut Scene, computed: &C
             for i in 0..n {
                 let th = angle(i);
                 let (perp_x, perp_y) = (-th.sin(), th.cos());
-                for k in 1..=rp.grid_lines {
-                    let fr = k as f64 / rp.grid_lines as f64;
+                for k in 1..=grid_lines {
+                    let fr = k as f64 / grid_lines as f64;
                     let (px, py) = axis_px(i, fr);
                     scene.add(Primitive::Line {
                         x1: round2(px - perp_x * tick_len / 2.0),
@@ -21966,8 +22451,17 @@ fn hexbin_bin_values(hb: &HexbinPlot, computed: &ComputedLayout) -> Vec<((i32, i
         return vec![];
     }
 
+    // Reducers other than Count read z, so a point past the end of z has no
+    // value and is left out. add_hexbin warns.
+    let z_len = match (&hb.z_reduce, &hb.z) {
+        (ZReduce::Count, _) | (_, None) => usize::MAX,
+        (_, Some(z)) => z.len(),
+    };
     let mut bins: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
     for (idx, (&xi, &yi)) in hb.x.iter().zip(hb.y.iter()).enumerate() {
+        if idx >= z_len {
+            break;
+        }
         if let Some((lo, hi)) = hb.x_range {
             if xi < lo || xi > hi {
                 continue;
@@ -22160,6 +22654,25 @@ fn add_hexbin(hb: &HexbinPlot, scene: &mut Scene, computed: &ComputedLayout) {
     });
     if s_px <= 0.0 {
         return;
+    }
+
+    if let (Some(z), false) = (&hb.z, matches!(hb.z_reduce, ZReduce::Count)) {
+        let points = hb.x.len().min(hb.y.len());
+        if z.len() != points {
+            scene.warn(
+                "hexbin.z_mismatch",
+                format!(
+                    "hexbin has {} z values for {} points; {}",
+                    z.len(),
+                    points,
+                    if z.len() < points {
+                        "points without a z value are left out"
+                    } else {
+                        "the extra z values are ignored"
+                    }
+                ),
+            );
+        }
     }
 
     let bin_vals = hexbin_bin_values(hb, computed);
@@ -22491,73 +23004,79 @@ fn run_binary(pixel_areas: &[f64], rect: TmRect, depth: usize) -> Vec<(usize, Tm
     order.iter().map(|&i| (i, result[i])).collect()
 }
 
+/// Split `order` in two with balanced sums, alternating horizontal and vertical
+/// cuts, until each item has its own rect. Uses a heap stack, since very skewed
+/// values split off one item at a time and the depth can reach the item count.
 fn binary_recursive(
     order: &[usize],
     areas: &[f64],
     rect: TmRect,
     depth: usize,
-    result: &mut Vec<TmRect>,
+    result: &mut [TmRect],
 ) {
-    if order.is_empty() || rect.w <= 0.0 || rect.h <= 0.0 {
-        return;
-    }
-    if order.len() == 1 {
-        result[order[0]] = rect;
-        return;
-    }
-
-    let total: f64 = order.iter().map(|&i| areas[i]).sum();
-    // Find split minimising |left_sum - right_sum|
-    let mut best_diff = f64::MAX;
-    let mut split = 1;
-    let mut cum = 0.0_f64;
-    for k in 0..order.len() - 1 {
-        cum += areas[order[k]];
-        let diff = (cum - (total - cum)).abs();
-        if diff < best_diff {
-            best_diff = diff;
-            split = k + 1;
+    let mut stack = vec![(order, rect, depth)];
+    while let Some((order, rect, depth)) = stack.pop() {
+        if order.is_empty() || rect.w <= 0.0 || rect.h <= 0.0 {
+            continue;
         }
+        if order.len() == 1 {
+            result[order[0]] = rect;
+            continue;
+        }
+
+        let total: f64 = order.iter().map(|&i| areas[i]).sum();
+        // Find split minimising |left_sum - right_sum|
+        let mut best_diff = f64::MAX;
+        let mut split = 1;
+        let mut cum = 0.0_f64;
+        for k in 0..order.len() - 1 {
+            cum += areas[order[k]];
+            let diff = (cum - (total - cum)).abs();
+            if diff < best_diff {
+                best_diff = diff;
+                split = k + 1;
+            }
+        }
+
+        let left_sum: f64 = order[..split].iter().map(|&i| areas[i]).sum();
+        let horizontal = depth.is_multiple_of(2);
+        let (left_rect, right_rect) = if horizontal {
+            let lw = (left_sum / total * rect.w).max(0.0);
+            (
+                TmRect {
+                    x: rect.x,
+                    y: rect.y,
+                    w: lw,
+                    h: rect.h,
+                },
+                TmRect {
+                    x: rect.x + lw,
+                    y: rect.y,
+                    w: (rect.w - lw).max(0.0),
+                    h: rect.h,
+                },
+            )
+        } else {
+            let lh = (left_sum / total * rect.h).max(0.0);
+            (
+                TmRect {
+                    x: rect.x,
+                    y: rect.y,
+                    w: rect.w,
+                    h: lh,
+                },
+                TmRect {
+                    x: rect.x,
+                    y: rect.y + lh,
+                    w: rect.w,
+                    h: (rect.h - lh).max(0.0),
+                },
+            )
+        };
+
+        stack.push((&order[split..], right_rect, depth + 1));
+        stack.push((&order[..split], left_rect, depth + 1));
     }
-
-    let left_sum: f64 = order[..split].iter().map(|&i| areas[i]).sum();
-    let horizontal = depth.is_multiple_of(2);
-    let (left_rect, right_rect) = if horizontal {
-        let lw = (left_sum / total * rect.w).max(0.0);
-        (
-            TmRect {
-                x: rect.x,
-                y: rect.y,
-                w: lw,
-                h: rect.h,
-            },
-            TmRect {
-                x: rect.x + lw,
-                y: rect.y,
-                w: (rect.w - lw).max(0.0),
-                h: rect.h,
-            },
-        )
-    } else {
-        let lh = (left_sum / total * rect.h).max(0.0);
-        (
-            TmRect {
-                x: rect.x,
-                y: rect.y,
-                w: rect.w,
-                h: lh,
-            },
-            TmRect {
-                x: rect.x,
-                y: rect.y + lh,
-                w: rect.w,
-                h: (rect.h - lh).max(0.0),
-            },
-        )
-    };
-
-    binary_recursive(&order[..split], areas, left_rect, depth + 1, result);
-    binary_recursive(&order[split..], areas, right_rect, depth + 1, result);
 }
 
 /// Dispatch to the chosen layout algorithm.
@@ -22574,39 +23093,103 @@ fn tm_layout(
     }
 }
 
-/// Recursively collect tiles for `nodes` into `tiles`, tracking `leaf_idx` for `color_values`.
-#[allow(clippy::too_many_arguments)]
-fn collect_treemap_tiles(
-    nodes: &[TreemapNode],
+/// The nodes of one treemap level that have area, and the tile of each as
+/// `(index into the nodes, rect)`.
+type TreemapLevel<'a> = (Vec<&'a TreemapNode>, Vec<(usize, TmRect)>);
+
+/// The nodes of one level that have area, with their tiles inside `rect`.
+/// `None` when nothing at this level would be drawn.
+fn treemap_level<'a>(
+    nodes: &'a [TreemapNode],
     rect: TmRect,
     depth: usize,
     tm: &TreemapPlot,
-    inherited_color: Option<&str>,
-    path_prefix: &str,
-    leaf_idx: &mut usize,
-    tiles: &mut Vec<Tile>,
-    root_idx: usize,
-) {
-    let font_size = 12.0_f64;
-
+    values: &TreemapValues,
+) -> Option<TreemapLevel<'a>> {
     let active: Vec<&TreemapNode> = nodes
         .iter()
-        .filter(|n| n.resolved_value() > f64::EPSILON)
+        .filter(|n| values.get(n) > f64::EPSILON)
         .collect();
     if active.is_empty() || rect.w <= 0.0 || rect.h <= 0.0 {
-        return;
+        return None;
     }
-
-    let total: f64 = active.iter().map(|n| n.resolved_value()).sum();
+    let total: f64 = active.iter().map(|n| values.get(n)).sum();
     let pixel_areas: Vec<f64> = active
         .iter()
-        .map(|n| n.resolved_value() / total * rect.area())
+        .map(|n| values.get(n) / total * rect.area())
         .collect();
-
     let rects = tm_layout(&pixel_areas, rect, depth, &tm.layout_algo);
+    Some((active, rects))
+}
 
-    for (i, tile_rect) in rects {
-        let node = active[i];
+/// The longest treemap tooltip breadcrumb, in characters. A longer one keeps
+/// its last `MAX_TREEMAP_PATH_CHARS - 1` characters after a leading `…`, so a
+/// long ancestor label isn't copied in full into every descendant's tile and
+/// tooltip.
+pub const MAX_TREEMAP_PATH_CHARS: usize = 1_000;
+
+/// `parent > label`, or `label` at a root, cut to [`MAX_TREEMAP_PATH_CHARS`].
+fn treemap_breadcrumb(parent: &str, label: &str) -> String {
+    let path = if parent.is_empty() {
+        label.to_string()
+    } else {
+        format!("{parent} > {label}")
+    };
+    let n = path.chars().count();
+    if n <= MAX_TREEMAP_PATH_CHARS {
+        return path;
+    }
+    let skip = n - (MAX_TREEMAP_PATH_CHARS - 1);
+    let mut out = String::from("…");
+    out.extend(path.chars().skip(skip));
+    out
+}
+
+/// Collect the tiles of every node, parents before their children, tracking the
+/// leaf index for `color_values`. Uses a heap stack, so a deep tree can't
+/// overflow the thread's stack. Each root takes its colour from the category10
+/// palette and passes it down. `None` when no root has a value.
+fn collect_treemap_tiles(
+    tm: &TreemapPlot,
+    plot_rect: TmRect,
+    values: &TreemapValues,
+) -> Option<Vec<Tile>> {
+    use crate::render::palette::Palette;
+    let cat10 = Palette::category10();
+    let font_size = 12.0_f64;
+
+    struct Level<'a> {
+        active: Vec<&'a TreemapNode>,
+        rects: std::vec::IntoIter<(usize, TmRect)>,
+        depth: usize,
+        /// Path of the parent node, empty at the roots.
+        path: String,
+        /// Root colour and index, set below the roots.
+        root: Option<(String, usize)>,
+    }
+
+    let mut tiles: Vec<Tile> = Vec::new();
+    let (active, rects) = treemap_level(&tm.roots, plot_rect, 0, tm, values)?;
+    let mut leaf_idx = 0usize;
+    let mut stack = vec![Level {
+        active,
+        rects: rects.into_iter(),
+        depth: 0,
+        path: String::new(),
+        root: None,
+    }];
+
+    while let Some(level) = stack.last_mut() {
+        let Some((i, tile_rect)) = level.rects.next() else {
+            stack.pop();
+            continue;
+        };
+        let node = level.active[i];
+        let depth = level.depth;
+        let (root_color, root_idx) = match &level.root {
+            Some((color, idx)) => (color.clone(), *idx),
+            None => (cat10[i % cat10.len()].to_string(), i),
+        };
         let max_depth_reached = tm.max_depth.map(|md| depth >= md).unwrap_or(false);
         let is_leaf = node.children.is_empty() || max_depth_reached;
 
@@ -22614,24 +23197,20 @@ fn collect_treemap_tiles(
             let cv = tm
                 .color_values
                 .as_ref()
-                .and_then(|cv| cv.get(*leaf_idx).copied());
-            *leaf_idx += 1;
+                .and_then(|cv| cv.get(leaf_idx).copied());
+            leaf_idx += 1;
             cv
         } else {
             None
         };
 
-        let path = if path_prefix.is_empty() {
-            node.label.clone()
-        } else {
-            format!("{} > {}", path_prefix, node.label)
-        };
+        let path = treemap_breadcrumb(&level.path, &node.label);
 
         tiles.push(Tile {
             label: node.label.clone(),
-            value: node.resolved_value(),
+            value: values.get(node),
             color_value,
-            inherited_color: inherited_color.map(|s| s.to_string()),
+            inherited_color: Some(root_color.clone()),
             explicit_color: node.color.clone(),
             rect: tile_rect,
             depth,
@@ -22654,36 +23233,21 @@ fn collect_treemap_tiles(
                 h: (tile_rect.h - 2.0 * pad - label_reserve).max(0.0),
             };
             if child_rect.w > 0.0 && child_rect.h > 0.0 {
-                collect_treemap_tiles(
-                    &node.children,
-                    child_rect,
-                    depth + 1,
-                    tm,
-                    inherited_color,
-                    &path,
-                    leaf_idx,
-                    tiles,
-                    root_idx,
-                );
+                if let Some((active, rects)) =
+                    treemap_level(&node.children, child_rect, depth + 1, tm, values)
+                {
+                    stack.push(Level {
+                        active,
+                        rects: rects.into_iter(),
+                        depth: depth + 1,
+                        path,
+                        root: Some((root_color, root_idx)),
+                    });
+                }
             }
         }
     }
-}
-
-/// Collect all leaf node values (depth-first) for colorbar range computation.
-fn treemap_leaf_values(roots: &[TreemapNode]) -> Vec<f64> {
-    fn recurse(nodes: &[TreemapNode], out: &mut Vec<f64>) {
-        for n in nodes {
-            if n.children.is_empty() {
-                out.push(n.resolved_value());
-            } else {
-                recurse(&n.children, out);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    recurse(roots, &mut out);
-    out
+    Some(tiles)
 }
 
 pub(crate) fn compute_treemap_value_range(tm: &TreemapPlot) -> (f64, f64) {
@@ -22693,7 +23257,7 @@ pub(crate) fn compute_treemap_value_range(tm: &TreemapPlot) -> (f64, f64) {
     let vals = if let Some(ref cv) = tm.color_values {
         cv.clone()
     } else {
-        treemap_leaf_values(&tm.roots)
+        crate::plot::treemap::leaf_values(&tm.roots)
     };
     if vals.is_empty() {
         return (0.0, 1.0);
@@ -22705,8 +23269,6 @@ pub(crate) fn compute_treemap_value_range(tm: &TreemapPlot) -> (f64, f64) {
 
 /// Render a [`TreemapPlot`].  Must be added to `skip_axes` so no axes are drawn.
 fn add_treemap(tm: &TreemapPlot, scene: &mut Scene, computed: &ComputedLayout) {
-    use crate::render::palette::Palette;
-
     let plot_rect = TmRect {
         x: computed.margin_left,
         y: computed.margin_top,
@@ -22717,88 +23279,11 @@ fn add_treemap(tm: &TreemapPlot, scene: &mut Scene, computed: &ComputedLayout) {
         return;
     }
 
-    let cat10 = Palette::category10();
-
     // ── Build all tiles ───────────────────────────────────────────────────────
-    let active_roots: Vec<&TreemapNode> = tm
-        .roots
-        .iter()
-        .filter(|n| n.resolved_value() > f64::EPSILON)
-        .collect();
-    if active_roots.is_empty() {
+    let values = TreemapValues::new(&tm.roots);
+    let Some(tiles) = collect_treemap_tiles(tm, plot_rect, &values) else {
         return;
-    }
-
-    let total_root: f64 = active_roots.iter().map(|n| n.resolved_value()).sum();
-    let root_areas: Vec<f64> = active_roots
-        .iter()
-        .map(|n| n.resolved_value() / total_root * plot_rect.area())
-        .collect();
-
-    let root_rects = tm_layout(&root_areas, plot_rect, 0, &tm.layout_algo);
-
-    let mut tiles: Vec<Tile> = Vec::new();
-    let mut leaf_idx = 0usize;
-
-    for (i, root_rect) in root_rects {
-        let node = active_roots[i];
-        let root_color = cat10[i % cat10.len()].to_string();
-        let max_depth_reached = tm.max_depth.map(|md| md == 0).unwrap_or(false);
-        let is_leaf = node.children.is_empty() || max_depth_reached;
-
-        let color_value = if node.children.is_empty() {
-            let cv = tm
-                .color_values
-                .as_ref()
-                .and_then(|cv| cv.get(leaf_idx).copied());
-            leaf_idx += 1;
-            cv
-        } else {
-            None
-        };
-
-        let path = node.label.clone();
-        tiles.push(Tile {
-            label: node.label.clone(),
-            value: node.resolved_value(),
-            color_value,
-            inherited_color: Some(root_color.clone()),
-            explicit_color: node.color.clone(),
-            rect: root_rect,
-            depth: 0,
-            path: path.clone(),
-            is_leaf,
-            root_idx: i,
-        });
-
-        if !node.children.is_empty() && !max_depth_reached {
-            let pad = tm_effective_padding(tm.padding, 0);
-            let label_reserve = if tm.show_parent_labels {
-                12.0 * 1.4
-            } else {
-                0.0
-            };
-            let child_rect = TmRect {
-                x: root_rect.x + pad,
-                y: root_rect.y + pad + label_reserve,
-                w: (root_rect.w - 2.0 * pad).max(0.0),
-                h: (root_rect.h - 2.0 * pad - label_reserve).max(0.0),
-            };
-            if child_rect.w > 0.0 && child_rect.h > 0.0 {
-                collect_treemap_tiles(
-                    &node.children,
-                    child_rect,
-                    1,
-                    tm,
-                    Some(&root_color),
-                    &path,
-                    &mut leaf_idx,
-                    &mut tiles,
-                    i,
-                );
-            }
-        }
-    }
+    };
 
     // ── Colour range for ByValue mode ─────────────────────────────────────────
     let (v_min, v_max) = if matches!(tm.color_mode, TreemapColorMode::ByValue(_)) {
@@ -23095,11 +23580,12 @@ fn sunburst_arc_path(
 fn build_sunburst_arcs(sb: &SunburstPlot, avail_r: f64) -> Vec<SbArc> {
     use crate::render::palette::Palette;
     let cat10 = Palette::category10();
+    let values = TreemapValues::new(&sb.roots);
 
     let active_roots: Vec<&TreemapNode> = sb
         .roots
         .iter()
-        .filter(|n| n.resolved_value() > f64::EPSILON)
+        .filter(|n| values.get(n) > f64::EPSILON)
         .collect();
     if active_roots.is_empty() {
         return vec![];
@@ -23117,7 +23603,7 @@ fn build_sunburst_arcs(sb: &SunburstPlot, avail_r: f64) -> Vec<SbArc> {
     let ring_w_total = (1.0 - sb.inner_radius_frac) * avail_r;
     let ring_w = ring_w_total / n_rings as f64;
 
-    let total_root: f64 = active_roots.iter().map(|n| n.resolved_value()).sum();
+    let total_root: f64 = active_roots.iter().map(|n| values.get(n)).sum();
 
     let cv_slice: &[f64] = sb.color_values.as_deref().unwrap_or(&[]);
 
@@ -23140,7 +23626,7 @@ fn build_sunburst_arcs(sb: &SunburstPlot, avail_r: f64) -> Vec<SbArc> {
     // Seed with root level
     let mut cursor = sb.start_angle_deg;
     for (i, node) in active_roots.iter().enumerate() {
-        let val = node.resolved_value();
+        let val = values.get(node);
         let sweep = val / total_root * 360.0;
         let root_color = cat10[i % cat10.len()].to_string();
         pending.push(PendingNode {
@@ -23184,7 +23670,7 @@ fn build_sunburst_arcs(sb: &SunburstPlot, avail_r: f64) -> Vec<SbArc> {
 
             arcs.push(SbArc {
                 label: node.label.clone(),
-                value: node.resolved_value(),
+                value: values.get(node),
                 color_value,
                 inherited_color: pn.inherited_color.clone(),
                 explicit_color: node.color.clone(),
@@ -23198,11 +23684,11 @@ fn build_sunburst_arcs(sb: &SunburstPlot, avail_r: f64) -> Vec<SbArc> {
             });
 
             if !node.children.is_empty() && !is_leaf {
-                let child_total: f64 = node.children.iter().map(|c| c.resolved_value()).sum();
+                let child_total: f64 = node.children.iter().map(|c| values.get(c)).sum();
                 if child_total > f64::EPSILON {
                     let mut child_cursor = pn.start_deg;
                     for child in &node.children {
-                        let cv = child.resolved_value();
+                        let cv = values.get(child);
                         if cv <= f64::EPSILON {
                             continue;
                         }
@@ -23232,18 +23718,7 @@ fn sunburst_leaf_values(sb: &SunburstPlot) -> Vec<f64> {
     if let Some(ref cv) = sb.color_values {
         return cv.clone();
     }
-    fn collect(nodes: &[TreemapNode], out: &mut Vec<f64>) {
-        for n in nodes {
-            if n.children.is_empty() {
-                out.push(n.resolved_value());
-            } else {
-                collect(&n.children, out);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    collect(&sb.roots, &mut out);
-    out
+    crate::plot::treemap::leaf_values(&sb.roots)
 }
 
 pub(crate) fn compute_sunburst_value_range(sb: &SunburstPlot) -> (f64, f64) {
@@ -23522,9 +23997,10 @@ fn add_bump(bp: &BumpPlot, scene: &mut Scene, computed: &ComputedLayout, layout:
         };
 
         // ── Connecting curves ─────────────────────────────────────────────
+        // Only the series' own ranks: a time past its end is a gap, and
+        // looping to n_time cost n_time per series however short it was.
         let mut prev: Option<(f64, f64)> = None;
-        for t in 0..n_time {
-            let rank_opt = s.ranks.get(t).and_then(|r| *r);
+        for (t, &rank_opt) in s.ranks.iter().take(n_time).enumerate() {
             let x_data = (t + 1) as f64;
             if let Some(r) = rank_opt {
                 let y_data = n as f64 + 1.0 - r;
@@ -23556,8 +24032,7 @@ fn add_bump(bp: &BumpPlot, scene: &mut Scene, computed: &ComputedLayout, layout:
         }
 
         // ── Dots ─────────────────────────────────────────────────────────
-        for t in 0..n_time {
-            let rank_opt = s.ranks.get(t).and_then(|r| *r);
+        for (t, &rank_opt) in s.ranks.iter().take(n_time).enumerate() {
             let x_data = (t + 1) as f64;
             if let Some(r) = rank_opt {
                 let y_data = n as f64 + 1.0 - r;
@@ -23920,7 +24395,7 @@ fn add_funnel(fp: &FunnelPlot, scene: &mut Scene, computed: &ComputedLayout) {
                     } else {
                         center_x
                     };
-                    let conn_fill = Color::from(color.as_str());
+                    let conn_fill = drawn_fill(computed, i, &color);
                     scene.add(Primitive::Text {
                         x: mid_x,
                         y: mid_y + 4.0,
@@ -24073,7 +24548,7 @@ fn add_funnel(fp: &FunnelPlot, scene: &mut Scene, computed: &ComputedLayout) {
                             };
                             let mid_y = cy0 + gap / 2.0;
                             let mid_x = center_x + (m_half_w + next_m_half_w) / 4.0;
-                            let m_conn_fill = Color::from(m_color.as_str());
+                            let m_conn_fill = drawn_fill(computed, i, &m_color);
                             scene.add(Primitive::Text {
                                 x: mid_x,
                                 y: mid_y + 4.0,
@@ -24285,7 +24760,7 @@ fn add_funnel(fp: &FunnelPlot, scene: &mut Scene, computed: &ComputedLayout) {
                     } else {
                         center_y
                     };
-                    let conn_fill = Color::from(color.as_str());
+                    let conn_fill = drawn_fill(computed, i, &color);
                     scene.add(Primitive::Text {
                         x: mid_x,
                         y: mid_y + 4.0,
@@ -24504,13 +24979,13 @@ fn rose_r(cum: f64, max_val: f64, max_r: f64, base_r: f64, enc: &RoseEncoding) -
 fn rose_wedge(cx: f64, cy: f64, r_inner: f64, r_outer: f64, a1: f64, a2: f64, cw: bool) -> String {
     let (ox1, oy1) = compass_xy(cx, cy, r_outer, a1);
     let (ox2, oy2) = compass_xy(cx, cy, r_outer, a2);
-    let mut span = if cw { a2 - a1 } else { a1 - a2 };
-    while span < 0.0 {
-        span += 360.0;
-    }
-    while span >= 360.0 {
-        span -= 360.0;
-    }
+    // Reduce the span to [0, 360). Repeated adding or subtracting of 360
+    // never finishes when the span is infinite, or so large that 360 is
+    // below its precision. For spans within one turn of [0, 360),
+    // rem_euclid gives the same result as a single add or subtract.
+    let span = (if cw { a2 - a1 } else { a1 - a2 }).rem_euclid(360.0);
+    // rem_euclid of a tiny negative number rounds up to 360.0 exactly.
+    let span = if span >= 360.0 { span - 360.0 } else { span };
     let la = if span > 180.0 { 1 } else { 0 };
     let s_out = if cw { 1 } else { 0 };
     let s_in = 1 - s_out;
@@ -24603,10 +25078,22 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
     let cx = computed.margin_left + pw / 2.0;
     let cy = computed.margin_top + ph / 2.0;
 
+    if let Some(requested) = rp.bearing_bins_requested {
+        capped_count(scene, "rose bearing bins", requested);
+    }
     let n = rp.n_sectors();
     if n == 0 {
         return;
     }
+
+    // The fields are public, so they can hold values the builders refuse.
+    // An infinite angle would put NaN into every coordinate.
+    let start = if rp.start_angle.is_finite() {
+        rp.start_angle
+    } else {
+        0.0
+    };
+    let gap = if rp.gap.is_finite() { rp.gap } else { 0.0 };
 
     let label_margin = if rp.show_labels { 34.0 } else { 8.0 };
     let max_r = (pw.min(ph) / 2.0 - label_margin).max(10.0);
@@ -24615,9 +25102,10 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
     let cat10 = Palette::category10();
 
     // ── Grid rings ───────────────────────────────────────────────────────────
-    if rp.show_grid && rp.grid_lines > 0 {
-        for k in 1..=rp.grid_lines {
-            let gr = max_r * k as f64 / rp.grid_lines as f64;
+    let grid_lines = capped_count(scene, "rose grid_lines", rp.grid_lines);
+    if rp.show_grid && grid_lines > 0 {
+        for k in 1..=grid_lines {
+            let gr = max_r * k as f64 / grid_lines as f64;
             let d = format!(
                 "M {:.2},{:.2} A {gr:.2},{gr:.2} 0 1,0 {:.2},{:.2} \
                  A {gr:.2},{gr:.2} 0 1,0 {:.2},{:.2} Z",
@@ -24656,7 +25144,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
                         }
                     }
                 };
-                let (lx, ly) = compass_xy(cx, cy, gr, rp.start_angle);
+                let (lx, ly) = compass_xy(cx, cy, gr, start);
                 scene.add(Primitive::Text {
                     x: lx + 3.0,
                     y: ly - 2.0,
@@ -24674,7 +25162,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
     // ── Spokes ───────────────────────────────────────────────────────────────
     if rp.show_spokes {
         for i in 0..n {
-            let a = rose_center_angle(i, n, rp.start_angle, rp.clockwise);
+            let a = rose_center_angle(i, n, start, rp.clockwise);
             let (sx, sy) = compass_xy(cx, cy, max_r, a);
             let inner_r = if base_r > 0.5 { base_r } else { 0.0 };
             let (bx, by) = compass_xy(cx, cy, inner_r, a);
@@ -24695,7 +25183,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
         match &rp.mode {
             RoseMode::Stacked => {
                 for i in 0..n {
-                    let (a1, a2) = rose_sector_angles(i, n, rp.start_angle, rp.clockwise, rp.gap);
+                    let (a1, a2) = rose_sector_angles(i, n, start, rp.clockwise, gap);
                     let mut cum = 0.0_f64;
                     let mut last_r_inn = base_r;
                     let mut last_color: Option<String> = None;
@@ -24733,7 +25221,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
                     }
                     if rp.show_values && cum > f64::EPSILON {
                         let r_out_tip = rose_r(cum, max_total, max_r, base_r, &rp.encoding);
-                        let ac = rose_center_angle(i, n, rp.start_angle, rp.clockwise);
+                        let ac = rose_center_angle(i, n, start, rp.clockwise);
                         let inside = rp.show_labels && r_out_tip - last_r_inn > 16.0;
                         let (lx, ly) = if inside {
                             // Place inside the wedge tip to avoid colliding with sector labels
@@ -24789,8 +25277,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
                         if r_out <= base_r + 0.5 {
                             continue;
                         }
-                        let (a1, a2) =
-                            rose_sub_angles(i, j, n, ns, rp.start_angle, rp.clockwise, rp.gap);
+                        let (a1, a2) = rose_sub_angles(i, j, n, ns, start, rp.clockwise, gap);
                         let color = series
                             .color
                             .clone()
@@ -24819,7 +25306,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
                     }
                     if rp.show_values && max_val > f64::EPSILON {
                         let r_out_tip = rose_r(max_val, max_total, max_r, base_r, &rp.encoding);
-                        let ac = rose_center_angle(i, n, rp.start_angle, rp.clockwise);
+                        let ac = rose_center_angle(i, n, start, rp.clockwise);
                         let inside = rp.show_labels && r_out_tip - base_r > 16.0;
                         let (lx, ly) = if inside {
                             compass_xy(cx, cy, r_out_tip - 8.0, ac)
@@ -24913,7 +25400,7 @@ fn add_rose(rp: &RosePlot, scene: &mut Scene, computed: &ComputedLayout) {
                 .get(i)
                 .cloned()
                 .unwrap_or_else(|| (i + 1).to_string());
-            let ac = rose_center_angle(i, n, rp.start_angle, rp.clockwise);
+            let ac = rose_center_angle(i, n, start, rp.clockwise);
             let (lx, ly) = compass_xy(cx, cy, max_r + 16.0, ac);
             scene.add(Primitive::Text {
                 x: lx,
@@ -25010,6 +25497,9 @@ fn add_calendar(cp: &CalendarPlot, scene: &mut Scene, computed: &ComputedLayout)
     let agg_data = cp.aggregate();
     for msg in cp.skipped_periods() {
         scene.warn("calendar.period_skipped", msg);
+    }
+    if let Some(msg) = cp.day_limit_warning() {
+        scene.warn("calendar.too_many_days", msg);
     }
     let periods = cp.detect_periods();
     if periods.is_empty() {
@@ -25723,10 +26213,21 @@ pub fn waffle_legend_label(
 }
 
 fn add_waffle(wp: &WafflePlot, scene: &mut Scene, computed: &ComputedLayout) {
-    let n_cells = wp.rows * wp.cols;
-    if n_cells == 0 {
+    if wp.rows == 0 || wp.cols == 0 {
         return;
     }
+    let Some(n_cells) = wp.drawable_cells() else {
+        scene.warn(
+            "waffle.too_many_cells",
+            format!(
+                "a waffle grid of {} x {} cells is over the limit of {} cells and is not drawn",
+                wp.rows,
+                wp.cols,
+                crate::plot::waffle::MAX_WAFFLE_CELLS
+            ),
+        );
+        return;
+    };
 
     // Assign cells using Largest Remainder rounding
     let values: Vec<f64> = wp.categories.iter().map(|c| c.value).collect();
@@ -25904,11 +26405,12 @@ fn parse_hex_color(hex_str: &str) -> (u8, u8, u8) {
 
 /// Render a horizon chart.  Not pixel-space: uses standard x-axis, row-based y positions.
 fn add_horizon(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLayout) {
+    let n_bands = capped_count(scene, "horizon n_bands", hp.n_bands);
     let n = hp.series.len();
     if n == 0 {
         return;
     }
-    if hp.n_bands == 0 {
+    if n_bands == 0 {
         return;
     }
 
@@ -25937,12 +26439,12 @@ fn add_horizon(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLayout) {
 
         // --- Positive bands ---
         let (pr, pg, pb) = parse_hex_color(&series.pos_color);
-        for band in 1..=hp.n_bands {
+        for band in 1..=n_bands {
             let band_lo = (band - 1) as f64 * pos_bw;
             let band_hi = band as f64 * pos_bw;
 
             // Opacity: lightest band has alpha 1/n_bands, darkest has alpha 1.0
-            let alpha = band as f64 / hp.n_bands as f64;
+            let alpha = band as f64 / n_bands as f64;
             // BW mode: positive/negative bands occupy the same pixel space
             // (that's the horizon-chart folding technique), so color alone
             // distinguishes sign here — force two fixed, distinct greys
@@ -26027,10 +26529,10 @@ fn add_horizon(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLayout) {
         let has_negatives = series.y.iter().any(|&v| v < hp.baseline);
         if has_negatives {
             let (nr, ng, nb) = parse_hex_color(&series.neg_color);
-            for band in 1..=hp.n_bands {
+            for band in 1..=n_bands {
                 let band_lo = (band - 1) as f64 * neg_bw;
 
-                let alpha = band as f64 / hp.n_bands as f64;
+                let alpha = band as f64 / n_bands as f64;
                 let color_str = if computed.bw_mode {
                     "#888888".to_string()
                 } else {
@@ -26121,6 +26623,7 @@ fn add_horizon(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLayout) {
 ///
 /// Must be called AFTER `ClipEnd` so text in the right margin is not clipped.
 fn add_horizon_annots(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLayout) {
+    let n_bands = hp.drawn_bands();
     if !hp.show_value_labels {
         return;
     }
@@ -26146,7 +26649,7 @@ fn add_horizon_annots(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLa
         let row_baseline_px = y_center_px + cell_h_px * 0.5;
         let row_h_px = cell_h_px;
 
-        let pos_scale = pos_bw * hp.n_bands as f64;
+        let pos_scale = pos_bw * n_bands as f64;
         let has_pos = series.y.iter().any(|&v| v > hp.baseline + 1e-12);
         let has_neg = series.y.iter().any(|&v| v < hp.baseline - 1e-12);
 
@@ -26206,7 +26709,7 @@ fn add_horizon_annots(hp: &HorizonPlot, scene: &mut Scene, computed: &ComputedLa
         }
 
         if has_neg {
-            let neg_scale = neg_bw * hp.n_bands as f64;
+            let neg_scale = neg_bw * n_bands as f64;
             let val_str = TickFormat::Auto.format(neg_scale);
             if hp.show_sign_colors {
                 let (nr, ng, nb) = parse_hex_color(&series.neg_color);
@@ -26884,4 +27387,78 @@ fn add_gantt_labels(gp: &GanttPlot, scene: &mut Scene, computed: &ComputedLayout
 pub fn render_gantt(gp: GanttPlot, layout: Layout) -> Scene {
     let plots = vec![Plot::Gantt(gp)];
     render_multiple(plots, layout)
+}
+
+#[cfg(test)]
+mod dendrogram_rank_tests {
+    use super::dendrogram_stem_rank;
+    use crate::plot::nan_cmp::NanCmp;
+
+    /// The linear search the binary search replaced.
+    fn linear(unique: &[f64], acc: f64) -> usize {
+        unique
+            .iter()
+            .position(|&u| (u - acc).abs() < 1e-10)
+            .unwrap_or(0)
+    }
+
+    /// Sorted and deduplicated the way the dendrogram drawers do it.
+    fn unique(mut v: Vec<f64>) -> Vec<f64> {
+        v.sort_by(|a, b| a.nan_cmp(b));
+        v.dedup_by(|a, b| (*a - *b).abs() < 1e-10);
+        v
+    }
+
+    #[test]
+    fn matches_the_linear_search() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let special = [
+            0.0,
+            -0.0,
+            1e-10,
+            -1e-10,
+            0.5e-10,
+            1.5e-10,
+            1e6,
+            1e6 + 1e-10,
+            1e10,
+            1e300,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for _ in 0..2_000 {
+            let n = (next() % 40) as usize;
+            let raw: Vec<f64> = (0..n)
+                .map(|_| match next() % 5 {
+                    0 => special[(next() % special.len() as u64) as usize],
+                    // Values on a grid near the 1e-10 match radius.
+                    1 => (next() % 30) as f64 * 0.7e-10,
+                    2 => 1e6 + (next() % 30) as f64 * 0.9e-10,
+                    _ => (next() % 1000) as f64 / 64.0,
+                })
+                .collect();
+            let u = unique(raw.clone());
+            let mut probes = raw;
+            probes.extend(special);
+            probes.extend(u.iter().map(|v| v + 0.99e-10));
+            probes.extend(u.iter().map(|v| v - 0.99e-10));
+            probes.extend(u.iter().map(|v| v + 1.01e-10));
+            for acc in probes {
+                assert_eq!(
+                    dendrogram_stem_rank(&u, acc),
+                    linear(&u, acc),
+                    "{acc:e} in {u:?}"
+                );
+            }
+        }
+    }
 }

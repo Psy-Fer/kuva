@@ -1,3 +1,4 @@
+use crate::plot::MAX_COUNT_OPTION;
 use std::sync::Arc;
 
 use crate::plot::bar::BarPlot;
@@ -495,10 +496,15 @@ pub(crate) fn colorbar_linear(
         return None;
     }
     let cmap = cmap.clone();
+    let span = max - min;
     Some(ColorBarInfo {
         map_fn: Arc::new(move |t| {
-            let norm = (t - min) / (max - min + f64::EPSILON);
-            cmap.map(norm.clamp(0.0, 1.0))
+            let norm = if !span.is_finite() || span <= 0.0 {
+                0.0
+            } else {
+                ((t - min) / span).clamp(0.0, 1.0)
+            };
+            cmap.map(norm)
         }),
         min_value: min,
         max_value: max,
@@ -803,8 +809,7 @@ impl Plot {
                             .iter()
                             .cloned()
                             .fold(f64::NEG_INFINITY, f64::max);
-                        let h = vp
-                            .bandwidth
+                        let h = render_utils::usable_bandwidth(vp.bandwidth)
                             .unwrap_or_else(|| render_utils::silverman_bandwidth(&group.values));
                         data_min = data_min.min(g_min - 3.0 * h);
                         data_max = data_max.max(g_max + 3.0 * h);
@@ -989,18 +994,10 @@ impl Plot {
                 }
                 let x_min = sa.x.iter().cloned().fold(f64::INFINITY, f64::min);
                 let x_max = sa.x.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-                let n = sa.x.len();
                 let y_max = if sa.normalized {
                     100.0
                 } else {
-                    (0..n)
-                        .map(|i| {
-                            sa.series
-                                .iter()
-                                .map(|s| s.get(i).copied().unwrap_or(0.0))
-                                .sum::<f64>()
-                        })
-                        .fold(0.0_f64, f64::max)
+                    sa.column_totals().into_iter().fold(0.0_f64, f64::max)
                 };
                 Some(((x_min, x_max), (0.0, y_max)))
             }
@@ -1088,8 +1085,7 @@ impl Plot {
                 if dp.data.len() < 2 {
                     return None;
                 }
-                let bw = dp
-                    .bandwidth
+                let bw = render_utils::usable_bandwidth(dp.bandwidth)
                     .unwrap_or_else(|| render_utils::silverman_bandwidth(&dp.data));
                 let data_min = dp.data.iter().cloned().fold(f64::INFINITY, f64::min);
                 let data_max = dp.data.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -1126,8 +1122,7 @@ impl Plot {
                     if g.values.is_empty() {
                         continue;
                     }
-                    let bw = rp
-                        .bandwidth
+                    let bw = render_utils::usable_bandwidth(rp.bandwidth)
                         .unwrap_or_else(|| render_utils::silverman_bandwidth(&g.values));
                     let gmin = g.values.iter().cloned().fold(f64::INFINITY, f64::min);
                     let gmax = g.values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -1293,11 +1288,7 @@ impl Plot {
                 if sp.groups.is_empty() {
                     return None;
                 }
-                let t_max = sp
-                    .groups
-                    .iter()
-                    .flat_map(|g| g.times.iter().copied())
-                    .fold(0.0_f64, f64::max);
+                let t_max = crate::plot::survival::max_time(&sp.groups);
                 if t_max <= 0.0 {
                     return None;
                 }
@@ -1415,7 +1406,9 @@ impl Plot {
                 }
                 match qp.mode {
                     QQMode::Normal => {
-                        let n_max = qp.groups.iter().map(|g| g.data.len()).max().unwrap_or(0);
+                        let finite: Vec<Vec<f64>> =
+                            qp.groups.iter().map(|g| g.finite_data()).collect();
+                        let n_max = finite.iter().map(Vec::len).max().unwrap_or(0);
                         if n_max == 0 {
                             return None;
                         }
@@ -1423,11 +1416,9 @@ impl Plot {
                         let th_max = probit(1.0 - 0.5 / n_max as f64);
                         let mut y_min = f64::INFINITY;
                         let mut y_max = f64::NEG_INFINITY;
-                        for g in &qp.groups {
-                            for &v in &g.data {
-                                y_min = y_min.min(v);
-                                y_max = y_max.max(v);
-                            }
+                        for &v in finite.iter().flatten() {
+                            y_min = y_min.min(v);
+                            y_max = y_max.max(v);
                         }
                         if !y_min.is_finite() {
                             return None;
@@ -1602,7 +1593,7 @@ impl Plot {
             Plot::Histogram2d(h) => h.bins.iter().map(|r| r.len()).sum::<usize>() + 10,
             Plot::Violin(v) => v.groups.len() * 20 + 10,
             Plot::Bar(b) => b.groups.iter().map(|g| g.bars.len()).sum::<usize>() * 2 + 10,
-            Plot::Histogram(h) => h.bins * 2 + 10,
+            Plot::Histogram(h) => h.bins.min(crate::plot::histogram::MAX_BINS) * 2 + 10,
             Plot::Brick(b) => {
                 let rows = if b.strigar_exp.is_some() {
                     b.strigar_exp.as_ref().map_or(0, |e| e.len())
@@ -1615,7 +1606,12 @@ impl Plot {
             Plot::Forest(f) => f.rows.len() * 4 + 5,
             Plot::Scatter3D(s) => s.data.len() + 70,
             Plot::Surface3D(s) => {
-                let n = s.nrows().saturating_sub(1) * s.ncols().saturating_sub(1);
+                // One face per cell whose corners exist in both adjacent rows.
+                let n: usize = s
+                    .z_data
+                    .windows(2)
+                    .map(|w| w[0].len().min(w[1].len()).saturating_sub(1))
+                    .sum();
                 n + 70
             }
             Plot::Clustermap(c) => {
@@ -1671,27 +1667,35 @@ impl Plot {
             }
             Plot::Network(n) => n.nodes.len() * 2 + n.edges.len() * 3 + 20,
             Plot::Radar(r) => {
-                r.series.len() * (r.axes.len() + 2) + r.grid_lines * r.axes.len() + 30
+                r.series.len() * (r.axes.len() + 2)
+                    + r.grid_lines.min(MAX_COUNT_OPTION) * r.axes.len()
+                    + 30
             }
-            Plot::Streamgraph(sg) => sg.series.len() * (sg.x.len() * 3 + 2) + 20,
-            Plot::Hexbin(hb) => hb.n_bins * hb.n_bins / 2,
+            Plot::Streamgraph(sg) => {
+                if sg.cell_count() > crate::plot::streamgraph::MAX_STREAM_CELLS {
+                    20
+                } else {
+                    sg.series.len() * (sg.x.len() * 3 + 2) + 20
+                }
+            }
+            Plot::Hexbin(hb) => hb.n_bins.saturating_mul(hb.n_bins) / 2,
             Plot::Treemap(tm) => tm.node_count() * 3 + 10,
             Plot::Sunburst(sb) => sb.node_count() * 2 + 10,
-            Plot::Bump(bp) => bp.total_series_count() * bp.n_time_points() * 3 + 20,
+            Plot::Bump(bp) => bp.rank_value_count().saturating_mul(3) + 20,
             Plot::Funnel(fp) => fp.stage_count() * 6 + 20,
             Plot::Rose(rp) => {
                 rp.n_sectors() * rp.series.len().max(1) * 2
-                    + rp.grid_lines * 2
+                    + rp.grid_lines.min(MAX_COUNT_OPTION) * 2
                     + rp.n_sectors()
                     + 20
             }
             Plot::Calendar(cp) => cp.data.len() + 100,
             Plot::Pyramid(pp) => pp.series.len() * pp.n_groups() * 4 + 20,
-            Plot::Waffle(wp) => wp.rows * wp.cols + 10,
+            Plot::Waffle(wp) => wp.drawable_cells().unwrap_or(0) + 10,
             Plot::Horizon(hp) => {
                 let n = hp.series.len();
                 let pts_per_series = hp.series.first().map(|s| s.x.len()).unwrap_or(100);
-                n * hp.n_bands * 2 * pts_per_series / 10 + 20
+                n * hp.n_bands.min(MAX_COUNT_OPTION) * 2 * pts_per_series / 10 + 20
             }
             Plot::Gantt(gp) => gp.tasks.len() * 5 + 20,
             Plot::Text(tp) => tp.body.lines().count() * 2 + 10,
@@ -1723,12 +1727,14 @@ impl Plot {
                     .iter()
                     .flatten()
                     .cloned()
+                    .filter(|v| v.is_finite())
                     .fold(f64::INFINITY, f64::min);
                 let max = hm
                     .data
                     .iter()
                     .flatten()
                     .cloned()
+                    .filter(|v| v.is_finite())
                     .fold(f64::NEG_INFINITY, f64::max);
                 colorbar_linear(&cmap_of(&hm.color_map), min, max, hm.legend_label.clone())
             }
@@ -1813,11 +1819,13 @@ impl Plot {
                     .iter()
                     .flatten()
                     .cloned()
+                    .filter(|v| v.is_finite())
                     .fold(f64::INFINITY, f64::min);
                 let max = values
                     .iter()
                     .flatten()
                     .cloned()
+                    .filter(|v| v.is_finite())
                     .fold(f64::NEG_INFINITY, f64::max);
                 colorbar_linear(&cmap_of(&cm.color_map), min, max, cm.legend_label.clone())
             }

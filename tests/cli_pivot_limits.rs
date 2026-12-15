@@ -109,3 +109,139 @@ fn ordinary_pivots_still_render() {
         assert!(out.contains("<svg"), "{args:?}");
     }
 }
+
+/// `bar --color-by` input with `n` distinct labels and one series each, plus
+/// one line that gives the first label a second series when `extra` is set.
+fn bar_color_by_input(n: usize, extra: bool) -> String {
+    let mut t = String::from("label\tvalue\tseries\n");
+    for i in 0..n {
+        t.push_str(&format!("L{i}\t1\tS{i}\n"));
+    }
+    if extra {
+        t.push_str("L0\t2\tExtra\n");
+    }
+    t
+}
+
+#[test]
+fn bar_color_by_grid_is_limited() {
+    // One bar per label and series, absent pairs included: 20,000 x 20,001.
+    let args = [
+        "bar",
+        "--label-col",
+        "label",
+        "--value-col",
+        "value",
+        "--color-by",
+        "series",
+    ];
+    let (ok, out, err) = run(&args, bar_color_by_input(20_000, true));
+    assert!(!ok, "succeeded");
+    assert!(out.is_empty());
+    assert!(err.contains("over the 1000000 cell limit"), "{err}");
+    assert!(err.contains("20000 x 20001"), "{err}");
+}
+
+#[test]
+fn bar_color_by_one_series_per_label_still_renders() {
+    // Every label has exactly one series, so each label gets one bar and no
+    // grid is built. Finding which series a label has took a scan of every
+    // series per label.
+    let args = [
+        "bar",
+        "--label-col",
+        "label",
+        "--value-col",
+        "value",
+        "--color-by",
+        "series",
+    ];
+    let (ok, out, err) = run(&args, bar_color_by_input(20_000, false));
+    assert!(ok, "{err}");
+    assert!(out.contains("L19999"));
+}
+
+#[test]
+fn grouping_a_table_with_a_wide_header_does_not_copy_it_per_group() {
+    // A 100,000-cell header over 100,000 one-cell rows with distinct keys.
+    // Every group used to get its own copy of the header (10^10 strings), so
+    // kuva ran out of memory before it reached the missing value column.
+    let mut t = String::new();
+    for i in 0..100_000 {
+        t.push_str(if i == 0 { "h0" } else { "\th" });
+        if i > 0 {
+            t.push_str(&i.to_string());
+        }
+    }
+    t.push('\n');
+    for i in 0..100_000 {
+        t.push_str(&format!("k{i}\n"));
+    }
+    let (ok, _, err) = run(&["strip", "--group-col", "h0", "--value-col", "h1"], t);
+    assert!(!ok);
+    assert!(err.contains("no column at index 1"), "{err}");
+}
+
+/// x/group/y rows: one group with `n` x values, then `n` groups of one row.
+/// Each group was laid out at every x of the first group: n x n points.
+fn one_long_group_many_short(n: usize) -> String {
+    let mut t = String::from("x\tgroup\ty\n");
+    for i in 0..n {
+        t.push_str(&format!("{i}\tbig\t{}\n", i % 7));
+    }
+    for i in 0..n {
+        t.push_str(&format!("{i}\tg{i}\t1\n"));
+    }
+    t
+}
+
+#[test]
+fn stacked_area_with_ragged_groups_renders() {
+    // 20,001 series over 20,000 x values was 4 x 10^8 points and gigabytes
+    // of path data; a short series is now drawn only over its own rows.
+    let (ok, out, err) = run(&["stacked-area"], one_long_group_many_short(20_000));
+    assert!(ok, "{err}");
+    assert!(out.contains("<svg"));
+    assert!(out.len() < 200 << 20, "{} bytes", out.len());
+}
+
+#[test]
+fn streamgraph_with_ragged_groups_is_refused() {
+    let (ok, out, err) = run(&["streamgraph"], one_long_group_many_short(20_000));
+    assert!(!ok, "succeeded");
+    assert!(out.is_empty());
+    assert!(
+        err.contains("20001 groups x 20000 x values = 400020000 cells"),
+        "{err}"
+    );
+    assert!(err.contains("over the 2000000 cell limit"), "{err}");
+
+    // Rectangular input still renders.
+    let mut t = String::from("x\tgroup\ty\n");
+    for g in 0..5 {
+        for i in 0..50 {
+            t.push_str(&format!("{i}\tg{g}\t{}\n", (i + g) % 9 + 1));
+        }
+    }
+    for cmd in ["streamgraph", "stacked-area"] {
+        let (ok, out, err) = run(&[cmd], t.clone());
+        assert!(ok, "{cmd}: {err}");
+        assert!(out.contains("<svg"), "{cmd}");
+    }
+}
+
+#[test]
+fn bump_pivot_is_limited() {
+    // Every line names a new series and a new time point: a 20,000 x 20,000
+    // grid, and the time labels were found with a scan per line.
+    assert_refused(&["bump"], distinct_triples());
+    let mut t = String::from("series\ttime\trank\n");
+    for s in 0..10 {
+        for time in 0..20 {
+            t.push_str(&format!("s{s}\tt{time}\t{}\n", (s + time) % 10 + 1));
+        }
+    }
+    let (ok, out, err) = run(&["bump"], t);
+    assert!(ok, "{err}");
+    assert!(out.contains("<svg"));
+}

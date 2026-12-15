@@ -209,7 +209,7 @@ let plot = BarPlot::new()
 
 ## Baseline
 
-Bars start at `0` by default. `.with_baseline(b)` starts them at `b` instead, and each bar runs from the baseline to its value. This suits quantities that are negative by nature, such as levels in dB: with a baseline at the bottom of the axis, the bars rise from it instead of hanging from zero. Stacked segments keep their lengths and stack up from the baseline. The value axis always includes the baseline.
+Bars start at `0` by default. `.with_baseline(b)` starts them at `b` instead, and each bar runs from the baseline to its value. This suits quantities that are negative by nature, such as levels in dB: with a baseline at the bottom of the axis, the bars rise from it instead of hanging from zero. Stacked segments keep their lengths and stack up from the baseline. The value axis always includes the baseline, and when the baseline is the lowest value on it the axis starts there, so the bars sit on the axis without `with_y_axis_min`. The example below sets both limits anyway to fix the top of the axis at `-30`. A baseline between ticks gives an axis end with no tick on it.
 
 ```rust,no_run
 use kuva::plot::BarPlot;
@@ -286,7 +286,7 @@ Bar chart from label/value pairs.
 
 #### Grouped bar chart (`--color-by`)
 
-`--color-by` pivots the data into a grouped bar chart — one colored sub-bar per unique value in the specified column, using the active palette. When every x-label maps to exactly one series value (e.g. `--color-by` on the same column as `--label-col`), kuva falls back to simple per-bar coloring so bars stay centered under their tick labels.
+`--color-by` pivots the data into a grouped bar chart — one colored sub-bar per unique value in the specified column, using the active palette. When every x-label maps to exactly one series value (e.g. `--color-by` on the same column as `--label-col`), kuva falls back to simple per-bar coloring so bars stay centered under their tick labels. Otherwise there is one bar for every label and series, so distinct labels times distinct series may be at most 1,000,000; larger input is an error.
 
 ```bash
 kuva bar bar.tsv --label-col category --value-col count --color "#4682b4"

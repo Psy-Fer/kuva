@@ -150,11 +150,40 @@ $E = mc^2$       ✗  (lookup tier + a one-time warning)
 **Labels can't run Typst code.** Labels often come from data files, so the
 `$...$` body is limited to math. A label is shown through the lookup tier
 instead of being typeset (with a one-time warning) when its math contains
-Typst code (`#`), the `std` module, a named argument (any `:` after a `(`,
+Typst code (`#`), `std` (anywhere outside quoted text, even inside a longer
+word), a named argument (any `:` after a `(`,
 such as `mat(gap: 2em, ...)`) or a comment, or when the whole label is longer
-than 1024 bytes. Quoted text such as `"SNR"` is fine. The same rule applies to
-the `.typ` documents `TypstBackend` writes (below), since whoever compiles one
-would run that code.
+than 1024 bytes. Quoted text such as `"SNR"` is fine. Typst reads a character
+that joins the next one into a grapheme cluster (Unicode Prepend characters
+such as U+0600) together with that next character, which would hide a quote
+or the closing `$` from Typst, so math in which any ASCII character (or the
+closing `$`) follows such a character is refused too. With `typst-math`, math
+that passes these checks is also parsed with Typst's own parser and refused if
+it is not one well-formed equation or contains code, a named argument or
+`std`. The same rules apply to the `.typ` documents `TypstBackend` writes
+(below), since whoever compiles one would run that code; without `typst-math`
+there is no Typst parser to ask, so only the first checks apply there.
+
+Typst recurses once per level of nesting, so one `$...$` region may also hold
+at most 64 brackets, fractions (`/`), scripts (`^`, `_`), roots, factorials
+(`!`) and dots (`.`, which chain fields as in `a.b.c`). Every non-ASCII
+character counts as one too, because Typst treats many of them (`⟨`, `⌈` and
+others) as brackets. A region over the limit is shown through the lookup tier.
+Typst compiles each label on a thread of its own with a 16 MB stack, so this
+doesn't depend on the stack size of the thread that renders the plot. Where
+threads can't be started (wasm32 without threads), it compiles on the calling
+thread.
+
+**Compiled labels are cached, up to a limit.** Each typeset label is kept so
+a label drawn again (a repeated tick label, the same title on every page of a
+PDF) isn't compiled again. The SVG cache holds at most 4096 labels and 16 MiB,
+and the PNG cache at most 4096 labels and 64 MiB of pixels; past either limit
+the oldest labels are dropped and compiled again if they come back. Labels
+refused by the checks above are not cached. The one-time warning remembers a
+64-bit hash of up to 4096 labels; after that it starts over, so a long-running
+program can repeat a warning for a label it has warned about before. The
+limits are `MAX_MATH_CACHE_ENTRIES`, `MAX_MATH_SVG_CACHE_BYTES`,
+`MAX_MATH_PIXMAP_CACHE_BYTES` and `MAX_WARNED_LABELS` in `kuva::render::math`.
 
 ### Math in TextPlot bodies
 
@@ -201,6 +230,12 @@ Primitive coverage is full: `Path` lowers to CETZ `merge-path` calls with arcs
 converted to cubic Beziers, so arrowheads, chord ribbons, sankey flows and venn
 outlines survive; clip regions map to Typst's `box(clip: true)`, so quiver and
 network arrowheads and plot-area clipping round-trip correctly.
+
+Values that go into Typst code are checked first, since they can come from a
+data file. Colours are written only when they are plain hex (`#` and 3, 4, 6
+or 8 hex digits) or one of Typst's named colours; anything else is drawn
+black. The font family is escaped for a Typst string. A dash pattern is used
+only when every entry is a number from 0 up; otherwise the line is drawn solid.
 
 This backend is **library-only**. The CLI's `-o` accepts `.svg`, `.png` and
 `.pdf` only, so a `.typ` is produced by constructing a `TypstBackend` in Rust.

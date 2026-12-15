@@ -61,6 +61,9 @@ pub struct StackedAreaPlot {
     /// X-axis values shared across all series.
     pub x: Vec<f64>,
     /// Y values for each series. `series[k][i]` is the value for series `k` at `x[i]`.
+    /// A series shorter than `x` counts as 0 past its end and is drawn only up
+    /// to the first `x` past its end, where its band closes; values past the
+    /// end of `x` are ignored.
     pub series: Vec<Vec<f64>>,
     /// Optional explicit fill color for each series (parallel to `series`).
     /// `None` falls back to the built-in default color palette.
@@ -238,6 +241,20 @@ impl StackedAreaPlot {
     }
 
     /// Resolve the display color for series `k`, falling back to a built-in palette.
+    /// The sum of every series at each `x`, with a missing value counted as
+    /// 0. Takes time in the number of values given, so a long `x` with many
+    /// short series is cheap.
+    pub(crate) fn column_totals(&self) -> Vec<f64> {
+        let n = self.x.len();
+        let mut totals = vec![0.0; n];
+        for s in &self.series {
+            for (t, v) in totals.iter_mut().zip(s.iter().take(n)) {
+                *t += v;
+            }
+        }
+        totals
+    }
+
     pub fn resolve_color(&self, k: usize) -> &str {
         if let Some(Some(ref c)) = self.colors.get(k) {
             c.as_str()

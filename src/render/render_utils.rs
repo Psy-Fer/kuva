@@ -450,11 +450,16 @@ pub fn generate_ticks_with_step(min: f64, max: f64, step: f64) -> Vec<f64> {
 /// Generate minor tick positions between each pair of consecutive major ticks.
 /// `subdivisions` is the total number of sub-intervals (e.g. 5 -> 4 minor marks per gap).
 /// Non-finite/reversed gaps and duplicate or endpoint-rounded positions are omitted.
+/// If the positions to visit across all gaps pass `MAX_LINEAR_TICKS` (100,000),
+/// no minor ticks are returned, as with major ticks. Repeated floats are skipped
+/// without being counted, so a huge `subdivisions` over a gap only a few floats
+/// wide still works.
 pub fn generate_minor_ticks(major_ticks: &[f64], subdivisions: u32) -> Vec<f64> {
     if major_ticks.len() < 2 || subdivisions < 2 {
         return Vec::new();
     }
     let mut minor = Vec::new();
+    let mut visited = 0usize;
     for pair in major_ticks.windows(2) {
         let lo = pair[0];
         let hi = pair[1];
@@ -503,6 +508,13 @@ pub fn generate_minor_ticks(major_ticks: &[f64], subdivisions: u32) -> Vec<f64> 
         while k < subdivisions {
             if value >= hi {
                 break;
+            }
+            // Each pass visits a distinct position. Without this bound,
+            // u32::MAX subdivisions of an ordinary gap would visit and keep
+            // about four billion of them.
+            visited += 1;
+            if visited > MAX_LINEAR_TICKS {
+                return Vec::new();
             }
             let rounded = round_tick(value, step, 1e9, lo, hi);
             if rounded.is_finite()
@@ -611,7 +623,26 @@ pub fn auto_nice_range_capped(
 /// `1, 2, 5 × 10^n`, rounds out only to the nearest of those ticks, so data just past a power of
 /// ten (say a maximum of `1.05`) gets an axis ending at `2`, not a whole extra decade at `10`
 /// (#136). The data is never snapped: every value stays inside the returned range.
+///
+/// The bounds are capped at `f64::MAX`: a maximum above `1e308` would round up to
+/// `1e309`, which is infinite, so the axis ends at `f64::MAX` instead, off its
+/// last tick.
 pub fn auto_nice_range_log(data_min: f64, data_max: f64) -> (f64, f64) {
+    let (lo, hi) = nice_range_log(data_min, data_max);
+    (cap_at_f64_max(lo), cap_at_f64_max(hi))
+}
+
+/// `v`, or `f64::MAX` when `v` is above it. A NaN stays NaN (`f64::min` would
+/// turn it into `f64::MAX`), so the caller can still see it.
+fn cap_at_f64_max(v: f64) -> f64 {
+    if v > f64::MAX {
+        f64::MAX
+    } else {
+        v
+    }
+}
+
+fn nice_range_log(data_min: f64, data_max: f64) -> (f64, f64) {
     let clamped_max = if data_max <= 0.0 {
         eprintln!(
             "warning: log scale data_max ({}) <= 0, clamping to 1.0",
@@ -669,7 +700,8 @@ pub fn auto_nice_range_log(data_min: f64, data_max: f64) -> (f64, f64) {
 /// past three decades (room for significance brackets, or an explicit override on the other end),
 /// and such an axis is ticked at powers of ten only. A tightened bound would then sit between
 /// ticks, so each bound the caller marks as `auto` is widened out to its power of ten. Bounds
-/// that are explicit, or that the axis is still ticked at, are returned unchanged.
+/// that are explicit, or that the axis is still ticked at, are returned unchanged. A widened max
+/// is capped at `f64::MAX`.
 pub(crate) fn widen_log_bounds_to_ticks(
     (min, max): (f64, f64),
     (auto_min, auto_max): (bool, bool),
@@ -683,11 +715,21 @@ pub(crate) fn widen_log_bounds_to_ticks(
         min
     };
     let max = if auto_max {
-        10f64.powf(max.log10().ceil())
+        cap_at_f64_max(10f64.powf(max.log10().ceil()))
     } else {
         max
     };
     (min, max)
+}
+
+/// The decade of `v`: `floor(log10 v)`, or `ceil` when `up` is set. Clamped to
+/// -400..=400, a little past the exponents of finite doubles (about -324 to 308),
+/// so an infinite, zero or NaN `v` can't give `i32::MAX` or `i32::MIN` and the
+/// callers' `exp + 2` and `log_max - log_min` can't overflow. NaN gives 0.
+fn log_decade(v: f64, up: bool) -> i32 {
+    let l = v.log10();
+    let l = if up { l.ceil() } else { l.floor() };
+    (l as i32).clamp(-400, 400)
 }
 
 /// `mult × 10^exp`, computed by dividing for negative exponents so ticks like `0.2` or `0.05`
@@ -705,7 +747,7 @@ fn log_tick_value(mult: f64, exp: i32) -> f64 {
 /// tolerance: a value a hair past a tick moves on to the next one, so it is never left outside
 /// the axis.
 fn log_tick_at_or_above(v: f64, multipliers: &[f64]) -> f64 {
-    let exp = v.log10().floor() as i32;
+    let exp = log_decade(v, false);
     for e in exp - 1..=exp + 1 {
         for &mult in multipliers {
             let candidate = log_tick_value(mult, e);
@@ -720,7 +762,7 @@ fn log_tick_at_or_above(v: f64, multipliers: &[f64]) -> f64 {
 /// The largest tick in the `multipliers × 10^n` pattern that is `<= v`. See
 /// [`log_tick_at_or_above`].
 fn log_tick_at_or_below(v: f64, multipliers: &[f64]) -> f64 {
-    let exp = v.log10().floor() as i32;
+    let exp = log_decade(v, false);
     for e in (exp - 1..=exp + 1).rev() {
         for &mult in multipliers.iter().rev() {
             let candidate = log_tick_value(mult, e);
@@ -737,8 +779,8 @@ fn log_tick_at_or_below(v: f64, multipliers: &[f64]) -> f64 {
 /// [`generate_ticks_log`] and [`log_tick_after`]/[`log_tick_before`] so both
 /// agree on which pattern a given axis range actually uses.
 pub(crate) fn log_multipliers(min: f64, max: f64) -> &'static [f64] {
-    let log_min = min.max(1e-10).log10().floor() as i32;
-    let log_max = max.log10().ceil() as i32;
+    let log_min = log_decade(min.max(1e-10), false);
+    let log_max = log_decade(max, true);
     let decades = (log_max - log_min).max(0) as usize;
     if decades <= 3 {
         &[1.0, 2.0, 5.0]
@@ -755,8 +797,8 @@ pub(crate) fn log_multipliers(min: f64, max: f64) -> &'static [f64] {
 /// infinite `max` gives at most a few hundred ticks instead of looping, and a
 /// NaN `max` gives none.
 pub fn generate_ticks_log(min: f64, max: f64) -> Vec<f64> {
-    let log_min = min.max(1e-10).log10().floor() as i32;
-    let log_max = (max.log10().ceil() as i32).min(308);
+    let log_min = log_decade(min.max(1e-10), false);
+    let log_max = log_decade(max, true).min(308);
     let multipliers = log_multipliers(min, max);
 
     let mut ticks = Vec::new();
@@ -788,7 +830,7 @@ pub(crate) fn decades_up_to(span: f64) -> impl Iterator<Item = f64> {
 /// which is wrong whenever that pair straddles a `2x`/`5x` sub-tick rather
 /// than a power-of-ten boundary.
 pub(crate) fn log_tick_after(v: f64, multipliers: &[f64]) -> f64 {
-    let exp = v.log10().floor() as i32;
+    let exp = log_decade(v, false);
     for e in exp..=exp + 2 {
         let base = 10f64.powi(e);
         for &mult in multipliers {
@@ -803,7 +845,7 @@ pub(crate) fn log_tick_after(v: f64, multipliers: &[f64]) -> f64 {
 
 /// The previous tick strictly less than `v` — see [`log_tick_after`].
 pub(crate) fn log_tick_before(v: f64, multipliers: &[f64]) -> f64 {
-    let exp = v.log10().ceil() as i32;
+    let exp = log_decade(v, true);
     for e in (exp - 2..=exp).rev() {
         let base = 10f64.powi(e);
         for &mult in multipliers.iter().rev() {
@@ -869,6 +911,10 @@ pub fn percentile(sorted: &[f64], p: f64) -> f64 {
 
 /// Silverman's rule of thumb for automatic KDE bandwidth selection.
 /// h = 0.9 * A * n^(-1/5), where A = min(σ, IQR/1.34)
+///
+/// Always finite and above zero. Fewer than two values, identical values,
+/// and data whose spread is not finite (NaN or infinite values with a zero
+/// IQR, or finite values so far apart that the variance overflows) give 1.0.
 pub fn silverman_bandwidth(values: &[f64]) -> f64 {
     let n = values.len();
     if n < 2 {
@@ -887,24 +933,38 @@ pub fn silverman_bandwidth(values: &[f64]) -> f64 {
     } else {
         std_dev
     };
-    if a == 0.0 {
-        return 1.0;
-    } // degenerate: all identical values
+    let h = 0.9 * a * (n as f64).powf(-0.2);
+    if h.is_finite() && h > 0.0 {
+        h
+    } else {
+        // all identical values, or a spread that isn't finite
+        1.0
+    }
+}
 
-    0.9 * a * (n as f64).powf(-0.2)
+/// A caller-given KDE bandwidth, or `None` when it is not finite and above
+/// zero, so the caller falls back to the automatic bandwidth. A negative
+/// bandwidth used to invert the kernel window and panic on the slice.
+pub(crate) fn usable_bandwidth(bandwidth: Option<f64>) -> Option<f64> {
+    bandwidth.filter(|b| b.is_finite() && *b > 0.0)
 }
 
 /// Gaussian kernel density estimate.
+/// Returns no points when `bandwidth` is not finite and above zero.
 /// Extends the evaluation range by 3*bandwidth on each side so Gaussian tails
 /// taper smoothly rather than terminating sharply at the data extremes.
 ///
 /// Uses a truncated kernel: for each evaluation point only the sorted values
 /// within 4*bandwidth contribute (Gaussian contribution beyond that is < 0.003%).
 /// This gives O(window × samples) instead of O(n × samples).
+///
+/// At most [`MAX_KDE_SAMPLES`](crate::plot::MAX_KDE_SAMPLES) points are
+/// evaluated, whatever `samples` asks for.
 pub fn simple_kde(values: &[f64], bandwidth: f64, samples: usize) -> Vec<(f64, f64)> {
-    if values.is_empty() || samples == 0 {
+    if values.is_empty() || samples == 0 || !(bandwidth.is_finite() && bandwidth > 0.0) {
         return Vec::new();
     }
+    let samples = samples.min(crate::plot::MAX_KDE_SAMPLES);
 
     let mut sorted = values.to_vec();
     sorted.sort_unstable_by(|a, b| a.nan_cmp(b));
@@ -947,6 +1007,9 @@ pub fn simple_kde(values: &[f64], bandwidth: f64, samples: usize) -> Vec<(f64, f
 /// `reflect_lo` / `reflect_hi` control whether reflection is applied at each
 /// boundary; setting both to `false` with custom `lo`/`hi` gives a simple
 /// truncated evaluation range without reflection.
+///
+/// At most [`MAX_KDE_SAMPLES`](crate::plot::MAX_KDE_SAMPLES) points are
+/// evaluated, whatever `samples` asks for.
 pub fn simple_kde_reflect(
     values: &[f64],
     bandwidth: f64,
@@ -956,9 +1019,11 @@ pub fn simple_kde_reflect(
     reflect_lo: bool,
     reflect_hi: bool,
 ) -> Vec<(f64, f64)> {
-    if values.is_empty() || samples == 0 || lo >= hi {
+    if values.is_empty() || samples == 0 || lo >= hi || !(bandwidth.is_finite() && bandwidth > 0.0)
+    {
         return Vec::new();
     }
+    let samples = samples.min(crate::plot::MAX_KDE_SAMPLES);
 
     let reflect_threshold = 3.0 * bandwidth;
     let mut aug: Vec<f64> = Vec::with_capacity(values.len() * 3);
@@ -1392,6 +1457,11 @@ pub fn repel_labels(items: &mut [RepelItem], bounds: (f64, f64, f64, f64), itera
 /// steps).
 const SWARM_CANDIDATES: usize = 2001;
 
+/// Largest point radius, in pixels, that [`beeswarm_positions`] lays out. Past
+/// it each point covers far more than any canvas, and the offsets would be too
+/// big to square, so every point is drawn on the centre line.
+pub const MAX_SWARM_RADIUS: f64 = 1e100;
+
 /// Most candidate offsets [`beeswarm_positions`] tries in one call, across all
 /// points. Ordinary data, even 10,000 densely packed points, stays well under
 /// it. Past it, the remaining points get offset 0.
@@ -1401,7 +1471,8 @@ pub const MAX_SWARM_CANDIDATE_CHECKS: usize = 20_000_000;
 /// point such that no two points overlap (Euclidean distance ≥ 2*point_r).
 /// Placement tries x=0, then ±step, ±2×step, … (step = point_r), up to ±1000
 /// steps; a point with no free offset in that range gets 0 and overlaps.
-/// A non-finite position also gets 0.
+/// A non-finite position also gets 0, and so does every point when the radius
+/// is non-finite or over [`MAX_SWARM_RADIUS`].
 ///
 /// Points are placed in order of position, and each candidate is checked only
 /// against the latest point placed in the five offset columns around it, so the
@@ -1420,8 +1491,10 @@ pub(crate) fn beeswarm_layout(y_screen: &[f64], point_r: f64, budget: usize) -> 
         return (vec![], false);
     }
     // The column argument below needs offsets that stay finite when squared.
-    if !point_r.is_finite() || point_r.abs() > 1e100 {
-        return (beeswarm_reference(y_screen, point_r), false);
+    // A radius past that is far bigger than any canvas, so every point covers
+    // all of it and there is nothing to spread: all offsets are 0, in O(n).
+    if !point_r.is_finite() || point_r.abs() > MAX_SWARM_RADIUS {
+        return (vec![0.0; n], false);
     }
 
     let mut result = vec![0.0f64; n];
@@ -1532,8 +1605,9 @@ pub(crate) fn beeswarm_layout(y_screen: &[f64], point_r: f64, budget: usize) -> 
     (result, exhausted)
 }
 
-/// The original all-pairs layout, kept for a point radius too large for the
-/// column argument in [`beeswarm_layout`] and as the reference in tests.
+/// The original all-pairs layout, kept as the reference in tests. It has no
+/// work limit.
+#[cfg(test)]
 pub(crate) fn beeswarm_reference(y_screen: &[f64], point_r: f64) -> Vec<f64> {
     let n = y_screen.len();
     if n == 0 {
@@ -1631,7 +1705,7 @@ pub fn upgma(labels: &[&str], dist: &[Vec<f64>]) -> (Vec<crate::plot::phylo::Phy
     let mut dm = vec![vec![0.0f64; total]; total];
     for (i, row) in dm.iter_mut().take(n).enumerate() {
         for (j, d) in row.iter_mut().take(n).enumerate() {
-            *d = given(i, j).unwrap_or(missing);
+            *d = given(i, j).filter(|v| v.is_finite()).unwrap_or(missing);
         }
     }
 
@@ -1787,37 +1861,75 @@ pub fn linkage_to_nodes(
 /// reservation (`ComputedLayout::from_layout`) and the legend renderer so the two
 /// always agree on the column count.
 pub(crate) fn legend_columns(lines: &[usize], budget: usize) -> Vec<std::ops::Range<usize>> {
-    fn greedy(lines: &[usize], cap: usize) -> Vec<std::ops::Range<usize>> {
-        let mut cols = Vec::new();
-        let (mut start, mut used) = (0, 0);
-        for (i, &l) in lines.iter().enumerate() {
-            if used > 0 && used + l > cap {
-                cols.push(start..i);
-                start = i;
-                used = 0;
-            }
-            used += l;
-        }
-        cols.push(start..lines.len());
-        cols
-    }
     let budget = budget.max(1);
-    let base = greedy(lines, budget);
+    let base = legend_greedy(lines, budget);
     if base.len() <= 1 {
         return base;
     }
     let k = base.len();
-    let total: usize = lines.iter().sum();
+    let total = lines.iter().fold(0usize, |a, &l| a.saturating_add(l));
     let tallest = lines.iter().copied().max().unwrap_or(1);
-    let mut cap = total.div_ceil(k).max(tallest);
-    while cap < budget {
-        let cols = greedy(lines, cap);
-        if cols.len() <= k {
-            return cols;
-        }
-        cap += 1;
+    let cap = total.div_ceil(k).max(tallest);
+    // The smallest cap below the budget that needs no more than `k` columns. Raising the
+    // cap never adds a column, so this is a binary search; stepping the cap up one line at
+    // a time took as many steps as the tallest column has lines.
+    match smallest_cap(cap, budget.saturating_sub(1), |c| {
+        legend_column_count(lines, c) <= k
+    }) {
+        Some(c) => legend_greedy(lines, c),
+        None => base,
     }
-    base
+}
+
+/// Columns of at most `cap` lines, filled greedily in order.
+fn legend_greedy(lines: &[usize], cap: usize) -> Vec<std::ops::Range<usize>> {
+    let mut cols = Vec::new();
+    let (mut start, mut used) = (0usize, 0usize);
+    for (i, &l) in lines.iter().enumerate() {
+        if used > 0 && used.saturating_add(l) > cap {
+            cols.push(start..i);
+            start = i;
+            used = 0;
+        }
+        used = used.saturating_add(l);
+    }
+    cols.push(start..lines.len());
+    cols
+}
+
+/// Number of columns [`legend_columns`] gives for `lines` and `budget`. Balancing never
+/// changes the column count, so this is the count of the greedy fill. It never grows as
+/// `budget` grows.
+pub(crate) fn legend_column_count(lines: &[usize], budget: usize) -> usize {
+    let cap = budget.max(1);
+    let mut cols = 1;
+    let mut used = 0usize;
+    for &l in lines {
+        if used > 0 && used.saturating_add(l) > cap {
+            cols += 1;
+            used = 0;
+        }
+        used = used.saturating_add(l);
+    }
+    cols
+}
+
+/// Smallest `c` in `lo..=hi` for which `ok(c)` holds, where `ok` is false up to some point
+/// and true from there on. `None` when it holds for none of them.
+pub(crate) fn smallest_cap(lo: usize, hi: usize, ok: impl Fn(usize) -> bool) -> Option<usize> {
+    if lo > hi || !ok(hi) {
+        return None;
+    }
+    let (mut lo, mut hi) = (lo, hi);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if ok(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Some(lo)
 }
 
 // ── Text utilities ───────────────────────────────────────────────────────────
@@ -2049,7 +2161,78 @@ pub(crate) fn spread_labels(
 #[cfg(test)]
 mod tests {
 
-    use super::{beeswarm_layout, beeswarm_reference};
+    use super::{beeswarm_layout, beeswarm_reference, MAX_SWARM_RADIUS};
+    use super::{legend_column_count, legend_columns, legend_greedy, smallest_cap};
+
+    /// `legend_columns` as it was, stepping the cap up one line at a time.
+    fn legend_columns_reference(lines: &[usize], budget: usize) -> Vec<std::ops::Range<usize>> {
+        let budget = budget.max(1);
+        let base = legend_greedy(lines, budget);
+        if base.len() <= 1 {
+            return base;
+        }
+        let k = base.len();
+        let total: usize = lines.iter().sum();
+        let tallest = lines.iter().copied().max().unwrap_or(1);
+        let mut cap = total.div_ceil(k).max(tallest);
+        while cap < budget {
+            let cols = legend_greedy(lines, cap);
+            if cols.len() <= k {
+                return cols;
+            }
+            cap += 1;
+        }
+        base
+    }
+
+    #[test]
+    fn legend_columns_match_the_stepped_search() {
+        let mut state: u64 = 12345;
+        let mut rnd = |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) % n) as usize
+        };
+        for _ in 0..5000 {
+            let n = 1 + rnd(12);
+            let lines: Vec<usize> = (0..n).map(|_| 1 + rnd(6)).collect();
+            let budget = rnd(25);
+            assert_eq!(
+                legend_columns(&lines, budget),
+                legend_columns_reference(&lines, budget),
+                "{lines:?} {budget}"
+            );
+            // The budget an explicit column count picks: the stepped search.
+            let want = 1 + rnd(n as u64);
+            let total: usize = lines.iter().sum();
+            let lo = total.div_ceil(want).max(*lines.iter().max().unwrap());
+            let mut stepped = lo;
+            while legend_columns_reference(&lines, stepped).len() > want {
+                stepped += 1;
+            }
+            let found = smallest_cap(lo, lo.max(total), |b| {
+                legend_column_count(&lines, b) <= want
+            });
+            assert_eq!(found, Some(stepped), "{lines:?} want {want}");
+        }
+    }
+
+    #[test]
+    fn legend_columns_with_very_tall_entries_finish_quickly() {
+        // Two columns of [200M, 400M] and [200M] lines: balancing starts the search at
+        // 400M (half the total) and the answer is 600M, so stepping one line at a time
+        // would take 2 x 10^8 steps.
+        let lines = vec![200_000_000, 400_000_000, 200_000_000];
+        let start = std::time::Instant::now();
+        let cols = legend_columns(&lines, 700_000_000);
+        assert_eq!(cols, vec![0..2, 2..3]);
+        let b = smallest_cap(400_000_000, 800_000_000, |b| {
+            legend_column_count(&lines, b) <= 2
+        });
+        assert_eq!(b, Some(600_000_000));
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
 
     #[test]
     fn beeswarm_matches_the_all_pairs_layout() {
@@ -2097,7 +2280,12 @@ mod tests {
                 })
                 .collect();
             let (got, exhausted) = beeswarm_layout(&ys, r, usize::MAX);
-            let want = beeswarm_reference(&ys, r);
+            // Radii the layout doesn't spread give every point offset 0.
+            let want = if r.is_finite() && r.abs() <= MAX_SWARM_RADIUS {
+                beeswarm_reference(&ys, r)
+            } else {
+                vec![0.0; ys.len()]
+            };
             assert!(!exhausted);
             let gb: Vec<u64> = got.iter().map(|v| v.to_bits()).collect();
             let wb: Vec<u64> = want.iter().map(|v| v.to_bits()).collect();
@@ -2114,6 +2302,21 @@ mod tests {
         let (got, _) = beeswarm_layout(&ys, 3.0, usize::MAX);
         assert_eq!(got, beeswarm_reference(&ys, 3.0));
         assert!(got.iter().filter(|&&x| x == 0.0).count() > 99);
+    }
+
+    /// Finding 01RjBVQx: a radius over the limit fell back to the all-pairs
+    /// layout, which has no budget, so 100,000 points took minutes. They now
+    /// all get offset 0 at once. The time limit is far above the O(n) cost.
+    #[test]
+    fn beeswarm_with_a_huge_radius_is_linear() {
+        let ys: Vec<f64> = (0..100_000).map(|i| (i % 500) as f64 * 0.1).collect();
+        for r in [1e101, 1e200, f64::INFINITY, f64::NAN, -1e300] {
+            let t = std::time::Instant::now();
+            let (got, exhausted) = beeswarm_layout(&ys, r, super::MAX_SWARM_CANDIDATE_CHECKS);
+            assert!(t.elapsed().as_secs_f64() < 2.0, "r {r}: {:?}", t.elapsed());
+            assert!(!exhausted);
+            assert!(got.iter().all(|&x| x == 0.0), "r {r}");
+        }
     }
 
     #[test]
@@ -2342,6 +2545,24 @@ mod tests {
             assert!((actual - expected).abs() <= 4.0 * f64::EPSILON * expected.abs());
         }
         assert_eq!(ticks.len(), 4);
+    }
+
+    #[test]
+    fn minor_ticks_refuse_to_outgrow_the_axis() {
+        // Used to visit and keep about four billion positions.
+        assert!(generate_minor_ticks(&[0.0, 1.0], u32::MAX).is_empty());
+        assert!(generate_minor_ticks(&[0.0, 1.0], 1_000_000).is_empty());
+        // The limit covers all gaps together.
+        let majors: Vec<f64> = (0..=1_000).map(f64::from).collect();
+        assert!(generate_minor_ticks(&majors, 1_000).is_empty());
+        // Up to the limit, every position is kept.
+        let at_limit = MAX_LINEAR_TICKS as u32 + 1;
+        assert_eq!(
+            generate_minor_ticks(&[0.0, 1.0], at_limit).len(),
+            MAX_LINEAR_TICKS
+        );
+        assert!(generate_minor_ticks(&[0.0, 1.0], at_limit + 1).is_empty());
+        assert_eq!(generate_minor_ticks(&majors, 100).len(), 1_000 * 99);
     }
 
     #[test]
@@ -2801,6 +3022,76 @@ mod tests {
         let m = log_multipliers(1.0, 30_000.0);
         assert_eq!(log_tick_after(1000.0, m), 10_000.0);
         assert_eq!(log_tick_before(1000.0, m), 100.0);
+    }
+
+    /// Values that used to give `i32::MAX` or `i32::MIN` decades (or wrap the
+    /// decade difference) in the log tick helpers.
+    const HOSTILE_LOG_VALUES: [f64; 12] = [
+        0.0,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MIN_POSITIVE,
+        5e-324,
+        1e-300,
+        1.0,
+        1e308,
+        1.5e308,
+        f64::MAX,
+    ];
+
+    #[test]
+    fn log_tick_helpers_do_not_overflow_on_hostile_values() {
+        // Tests run with overflow checks, so an i32 overflow panics here.
+        for &a in &HOSTILE_LOG_VALUES {
+            for &b in &HOSTILE_LOG_VALUES {
+                let _ = log_multipliers(a, b);
+            }
+            for m in [&[1.0][..], &[1.0, 2.0, 5.0][..]] {
+                let _ = log_tick_at_or_above(a, m);
+                let _ = log_tick_at_or_below(a, m);
+                let _ = log_tick_after(a, m);
+                let _ = log_tick_before(a, m);
+            }
+        }
+        // An infinite max with a min below 1 is the case that wrapped: it must
+        // pick the powers-of-ten set like any other wide range.
+        assert_eq!(log_multipliers(1e-300, f64::INFINITY), &[1.0]);
+        assert_eq!(log_multipliers(0.5, f64::INFINITY), &[1.0]);
+    }
+
+    #[test]
+    fn log_ticks_are_bounded_and_finite_for_hostile_ranges() {
+        for &a in &HOSTILE_LOG_VALUES {
+            for &b in &HOSTILE_LOG_VALUES {
+                let ticks = generate_ticks_log(a, b);
+                // From 1e-10 to 1e308 is 319 decades.
+                assert!(ticks.len() <= 3 * 320, "({a}, {b}): {} ticks", ticks.len());
+                assert!(ticks.iter().all(|t| t.is_finite()), "({a}, {b})");
+            }
+        }
+        assert!(generate_ticks_log(1.0, f64::INFINITY).len() <= 309);
+        assert!(generate_ticks_log(1e-300, f64::INFINITY).len() <= 319);
+    }
+
+    #[test]
+    fn nice_log_range_of_data_past_1e308_is_finite() {
+        for max in [1e308, 1.5e308, f64::MAX] {
+            let (lo, hi) = auto_nice_range_log(1.0, max);
+            assert!(lo.is_finite() && hi.is_finite(), "max {max}: ({lo}, {hi})");
+            assert!(hi >= max, "max {max}: the data stays inside");
+        }
+        // Narrow ranges near the top take the 1-2-5 path.
+        let (_, hi) = auto_nice_range_log(2e307, 1.5e308);
+        assert_eq!(hi, f64::MAX);
+        // A NaN max is not turned into f64::MAX by the cap.
+        let (lo, hi) = auto_nice_range_log(1.0, f64::NAN);
+        assert!(lo.is_finite() && hi < 1e3, "({lo}, {hi})");
+        let (_, hi) = widen_log_bounds_to_ticks((1.0, 1.5e308), (true, true));
+        assert_eq!(hi, f64::MAX);
+        assert!(cap_at_f64_max(f64::NAN).is_nan());
+        assert_eq!(cap_at_f64_max(f64::INFINITY), f64::MAX);
     }
 
     // ── auto_nice_range_capped (issue #98) ──────────────────────────────

@@ -54,7 +54,22 @@ fn bitmask_to_char(bits: u8) -> char {
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
+/// Most columns [`TerminalBackend`] draws. A wider terminal is drawn this wide.
+/// A full-screen terminal on an 8K display with a small font is about 1,400
+/// columns.
+pub const MAX_TERM_COLS: usize = 2000;
+
+/// Most rows [`TerminalBackend`] draws (and [`Layout::with_term_rows`] takes).
+/// A taller terminal is drawn this tall.
+///
+/// [`Layout::with_term_rows`]: crate::render::layout::Layout::with_term_rows
+pub const MAX_TERM_ROWS: usize = 1000;
+
 /// Renders a [`Scene`] to a Unicode braille/box-drawing string for terminal display.
+///
+/// The grid is at most [`MAX_TERM_COLS`] x [`MAX_TERM_ROWS`] cells: it holds
+/// several bytes per cell, so a size taken from `COLUMNS` / `LINES` or a
+/// caller could otherwise ask for gigabytes.
 pub struct TerminalBackend {
     /// Number of terminal character columns.
     pub cols: usize,
@@ -75,7 +90,13 @@ impl TerminalBackend {
             .as_deref()
             .map(css_to_rgb)
             .unwrap_or((210, 210, 210));
-        let mut canvas = Canvas::new(self.cols, self.rows, scene.width, scene.height, text_color);
+        let mut canvas = Canvas::new(
+            self.cols.min(MAX_TERM_COLS),
+            self.rows.min(MAX_TERM_ROWS),
+            scene.width,
+            scene.height,
+            text_color,
+        );
         // The renderer offset text baselines with the scene's fonts; undo it with the same.
         canvas.fonts = FontSet::resolve(scene.font_family.as_deref(), None);
         for p in &scene.elements {
@@ -251,7 +272,8 @@ impl Canvas {
         // line_char_bits layer).  Fix: only write to char_grid when the cell
         // already contains a legend background character (█); otherwise always
         // accumulate bits in line_char_bits so ticks combine with the axis line.
-        let is_swatch = (hi - lo) <= 8;
+        // Saturating: ends far off the grid come in near isize::MIN and MAX.
+        let is_swatch = hi.saturating_sub(lo) <= 8;
         // Only cells from one left of the grid to one right of it can change;
         // the end bits still come from the real ends.
         for cx in lo.max(-1)..=hi.min(self.cols as isize) {
@@ -314,16 +336,13 @@ impl Canvas {
         let (bx0, by0, bx1, by1) =
             match crate::backend::clip_segment(p0, p1, (-m, -m), (bw + m, bh + m)) {
                 None => return,
-                Some((0.0, 1.0)) => (bx0, by0, bx1, by1),
-                Some((t0, t1)) => {
-                    let at = |t: f64| {
-                        let x = p0.0 + (p1.0 - p0.0) * t;
-                        let y = p0.1 + (p1.1 - p0.1) * t;
-                        (x.round() as isize, y.round() as isize)
-                    };
-                    let ((x0, y0), (x1, y1)) = (at(t0), at(t1));
-                    (x0, y0, x1, y1)
-                }
+                Some(ends) if ends == (p0, p1) => (bx0, by0, bx1, by1),
+                Some(((x0, y0), (x1, y1))) => (
+                    x0.round() as isize,
+                    y0.round() as isize,
+                    x1.round() as isize,
+                    y1.round() as isize,
+                ),
             };
         let dx = (bx1 - bx0).abs();
         let dy = (by1 - by0).abs();
@@ -1108,7 +1127,7 @@ fn emit_color(out: &mut String, prev: &mut Option<Rgb>, rgb: Rgb) {
 
 // ── SVG path parsing ──────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum PathCmd {
     MoveTo(f64, f64),
     LineTo(f64, f64),
@@ -1224,7 +1243,13 @@ fn parse_path(d: &str) -> Vec<PathCmd> {
     let mut start_x = 0.0_f64;
     let mut start_y = 0.0_f64;
 
-    while !ts.is_empty() {
+    // Every iteration consumes at least one token or stops, so the loop never
+    // needs more iterations than there are tokens. The cap keeps a future arm
+    // that forgets to consume from looping forever.
+    let max_iterations = ts.tokens.len();
+    let mut iterations = 0usize;
+    while !ts.is_empty() && iterations < max_iterations {
+        iterations += 1;
         if let Some(c) = ts.peek_cmd() {
             cur_cmd = c;
             ts.consume_cmd();
@@ -1348,7 +1373,11 @@ fn parse_path(d: &str) -> Vec<PathCmd> {
                 cmds.push(PathCmd::ClosePath);
                 cur_x = start_x;
                 cur_y = start_y;
-                true
+                // Closepath takes no operands, so it can't repeat implicitly.
+                // A number after it is an error that ends the path, as in
+                // SVG. Otherwise this arm consumes nothing, so the loop would
+                // rerun it forever, pushing a ClosePath each time.
+                !ts.is_at_num()
             }
             'A' => match (
                 ts.next_num(),
@@ -1551,6 +1580,56 @@ mod tests {
     use super::*;
     use crate::render::color::Color;
     use crate::render::render::{Scene, TextAnchor};
+
+    #[test]
+    fn closepath_followed_by_numbers_ends_the_path() {
+        use PathCmd::*;
+        for z in ["Z", "z"] {
+            for tail in [" 5", " 5 6", " 5 6 7 8 L 9 9", "1"] {
+                let d = format!("M 0 0 L 10 0 L 10 10 {z}{tail}");
+                assert_eq!(
+                    parse_path(&d),
+                    [
+                        MoveTo(0.0, 0.0),
+                        LineTo(10.0, 0.0),
+                        LineTo(10.0, 10.0),
+                        ClosePath
+                    ],
+                    "{d}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn closepath_then_a_command_or_the_end_parses_as_before() {
+        use PathCmd::*;
+        assert_eq!(
+            parse_path("M 0 0 L 1 0 Z M 5 5 L 6 5 z"),
+            [
+                MoveTo(0.0, 0.0),
+                LineTo(1.0, 0.0),
+                ClosePath,
+                MoveTo(5.0, 5.0),
+                LineTo(6.0, 5.0),
+                ClosePath
+            ]
+        );
+        // After z, a relative move starts from the subpath start.
+        assert_eq!(
+            parse_path("M 2 2 l 3 0 z m 1 1"),
+            [
+                MoveTo(2.0, 2.0),
+                LineTo(5.0, 2.0),
+                ClosePath,
+                MoveTo(3.0, 3.0)
+            ]
+        );
+        assert_eq!(
+            parse_path("M 0 0 Z Z"),
+            [MoveTo(0.0, 0.0), ClosePath, ClosePath]
+        );
+    }
 
     fn text(x: f64, content: &str, color: &str) -> Primitive {
         Primitive::Text {

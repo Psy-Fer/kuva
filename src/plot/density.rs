@@ -130,6 +130,8 @@ impl DensityPlot {
     }
 
     /// Set the KDE bandwidth.
+    /// A bandwidth that is not finite and above zero is ignored, and the
+    /// automatic bandwidth is used instead.
     ///
     /// When not set, Silverman's rule-of-thumb is used automatically.
     pub fn with_bandwidth(mut self, bandwidth: f64) -> Self {

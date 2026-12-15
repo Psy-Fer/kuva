@@ -610,3 +610,165 @@ fn annotation_placement_next_to_cells() {
     assert!(y0 - attr(text_attrs(&svg, "ctrl_1"), "y") < 10.0);
     assert!(x0 - attr(text_attrs(&svg, "BRCA1"), "x") < 10.0);
 }
+
+#[test]
+fn empty_category_palette_falls_back_to_default() {
+    let cm = Clustermap::new()
+        .with_categorical_data(vec![vec!["a", "b"], vec!["b", "a"]])
+        .with_category_palette(Vec::<String>::new())
+        .with_row_annotation(
+            AnnotationTrack::categorical(["x", "y"]).with_palette(Vec::<String>::new()),
+        );
+    let svg = render(cm, "Empty palette");
+    assert!(svg.contains("<svg"));
+    assert!(!svg.contains("NaN"));
+}
+
+#[test]
+fn ragged_col_zscore_with_discrete_color_map_does_not_panic() {
+    use kuva::plot::clustermap::{ClustermapNorm, DiscreteColorMap};
+    let cm = Clustermap::new()
+        .with_data(vec![vec![1.0, 2.0], vec![3.0]])
+        .with_normalization(ClustermapNorm::ColZScore)
+        .with_discrete_color_map(DiscreteColorMap::new().with_bin(0.0, "#ff0000", "pos"));
+    let legend = cm.cell_legend_group();
+    assert!(legend.is_some());
+    let svg = render(cm, "Ragged ColZScore");
+    assert!(svg.contains("<svg"));
+    assert!(!svg.contains("NaN"));
+}
+
+#[test]
+fn duplicate_row_and_col_labels_preserve_all_rows() {
+    let cm = Clustermap::new()
+        .with_data(vec![vec![1.0, 2.0], vec![10.0, 20.0], vec![1.1, 2.1]])
+        .with_row_labels(["GeneA", "GeneA", "GeneB"])
+        .with_col_labels(["S", "S"])
+        .with_values();
+    let svg = render(cm, "Duplicate labels");
+    assert!(
+        svg.contains(">1.00</text>"),
+        "row 0 value 1.00 must not be dropped"
+    );
+    assert!(
+        svg.contains(">10.00</text>"),
+        "row 1 value 10.00 must be preserved"
+    );
+    assert!(
+        svg.contains(">1.10</text>"),
+        "row 2 value 1.10 must be preserved"
+    );
+}
+
+#[test]
+fn nan_cell_does_not_poison_zscore_or_upgma() {
+    use kuva::plot::clustermap::ClustermapNorm;
+    let cm = Clustermap::new()
+        .with_data(vec![
+            vec![1.0, 2.0, f64::NAN],
+            vec![10.0, 20.0, 30.0],
+            vec![2.0, 4.0, 6.0],
+        ])
+        .with_row_labels(["R1", "R2", "R3"])
+        .with_col_labels(["C1", "C2", "C3"])
+        .with_normalization(ClustermapNorm::RowZScore)
+        .with_values();
+    let svg = render(cm, "NaN z-score");
+    // Row 0's finite values (1.0, 2.0) have z-scores -1.00 and 1.00; the NaN cell shows NA.
+    assert!(svg.contains(">-1.00</text>"), "finite cells keep z-score");
+    assert!(svg.contains(">1.00</text>"), "finite cells keep z-score");
+    assert!(svg.contains(">NA</text>"), "missing cell should show NA");
+    assert!(
+        !svg.contains(">NaN</text>"),
+        "missing cell must not print NaN"
+    );
+    assert!(
+        !svg.contains("x1=\"NaN\"") && !svg.contains("y1=\"NaN\"") && !svg.contains("x2=\"inf\""),
+        "dendrogram coordinates must stay finite"
+    );
+}
+
+#[test]
+fn non_finite_library_rotation_and_cell_gap_stay_finite() {
+    let cm = Clustermap::new()
+        .with_data(vec![vec![1.0, 2.0], vec![3.0, 4.0]])
+        .with_col_labels(["S1", "S2"])
+        .with_col_label_rotation(f64::NAN)
+        .with_cell_gap(f64::NAN);
+    let svg = render(cm, "Non-finite layout opts");
+    assert!(svg.contains("<svg"));
+    assert!(!svg.contains("NaN"));
+}
+
+#[test]
+fn small_scale_data_preserves_zscore_and_color_contrast() {
+    use kuva::plot::clustermap::ClustermapNorm;
+    let cm = Clustermap::new()
+        .with_data(vec![vec![1e-20, 1e-18, 1e-16], vec![2e-20, 2e-18, 2e-16]])
+        .with_cluster_rows(false)
+        .with_cluster_cols(false)
+        .with_normalization(ClustermapNorm::RowZScore)
+        .with_values();
+    let svg = render(cm, "Small-scale z-score");
+    assert!(
+        svg.contains(">1.41</text>"),
+        "small-scale row should not collapse to 0.00 z-score"
+    );
+}
+
+/// Fill colours of the `<rect>`s that are `size` px square, in document order.
+fn square_fills(svg: &str, size: &str) -> Vec<String> {
+    svg.split("<rect")
+        .skip(1)
+        .filter(|r| {
+            r.contains(&format!("width=\"{size}\"")) && r.contains(&format!("height=\"{size}\""))
+        })
+        .filter_map(|r| {
+            let start = r.find("fill=\"")? + 6;
+            Some(r[start..start + r[start..].find('"')?].to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn an_infinite_cell_does_not_flatten_the_other_colours() {
+    // The colour range included the infinite cell, so the span was infinite
+    // and every finite cell got the bottom colour, and the colour bar was
+    // left out.
+    let cm = Clustermap::new()
+        .with_data(vec![vec![1.0, 2.0], vec![3.0, f64::INFINITY]])
+        .with_row_labels(["r1", "r2"])
+        .with_col_labels(["c1", "c2"])
+        .with_cluster_rows(false)
+        .with_cluster_cols(false)
+        .with_cell_size(80.0, 80.0)
+        .with_cell_gap(0.0)
+        .with_values()
+        .with_legend("value");
+    let svg = render(cm, "Infinite cell");
+    write("infinite_cell", &svg);
+    let fills = square_fills(&svg, "80");
+    assert_eq!(fills.len(), 4, "{fills:?}");
+    assert!(
+        fills[0] != fills[1] && fills[1] != fills[2] && fills[0] != fills[2],
+        "finite cells share a colour: {fills:?}"
+    );
+    assert_eq!(fills[3], kuva::plot::clustermap::NA_COLOR, "{fills:?}");
+    assert!(svg.contains(">value</text>"), "colour bar missing");
+}
+
+#[test]
+fn a_row_that_differs_only_by_rounding_error_z_scores_to_zero() {
+    use kuva::plot::clustermap::ClustermapNorm;
+    // 0.1 + 0.2 is 0.30000000000000004. Without a relative cutoff the
+    // rounding error alone gave z-scores of -0.71 and 1.41.
+    let cm = Clustermap::new()
+        .with_data(vec![vec![0.3, 0.1 + 0.2, 0.3], vec![1.0, 2.0, 3.0]])
+        .with_cluster_rows(false)
+        .with_cluster_cols(false)
+        .with_normalization(ClustermapNorm::RowZScore)
+        .with_values();
+    let svg = render(cm, "Rounding error z-score");
+    assert_eq!(svg.matches(">0.00</text>").count(), 4, "{svg}");
+    assert!(svg.contains(">-1.22</text>") && svg.contains(">1.22</text>"));
+}

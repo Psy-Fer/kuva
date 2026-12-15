@@ -33,7 +33,7 @@ pub struct DensityArgs {
     pub filled: bool,
 
     /// KDE bandwidth (default: Silverman's rule-of-thumb).
-    #[arg(long)]
+    #[arg(long, value_parser = crate::data::parse_bandwidth, allow_hyphen_values = true)]
     pub bandwidth: Option<f64>,
 
     /// Fit the y-axis to the data range instead of anchoring at zero.
