@@ -442,6 +442,28 @@ pub struct Y2AxisArgs {
 
 // ── Apply functions ───────────────────────────────────────────────────────────
 
+/// Clap value parser for a float flag that rejects `nan` and `inf`. Several
+/// builders only `debug_assert!` finiteness, so a release build would
+/// otherwise draw NaN coordinates.
+pub fn parse_finite(s: &str) -> Result<f64, String> {
+    let v: f64 = s.parse().map_err(|_| format!("'{s}' is not a number"))?;
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        Err(format!("must be a finite number, got '{s}'"))
+    }
+}
+
+/// Clap value parser for a finite float that is zero or more.
+pub fn parse_non_negative(s: &str) -> Result<f64, String> {
+    let v = parse_finite(s)?;
+    if v >= 0.0 {
+        Ok(v)
+    } else {
+        Err(format!("must be zero or positive, got '{s}'"))
+    }
+}
+
 /// Parse `LO,HI[,SHARE]` for `--x-break` / `--y-break`: two finite numbers
 /// with LO < HI, and an optional fraction of the axis for the segment before
 /// the break.

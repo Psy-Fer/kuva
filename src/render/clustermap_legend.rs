@@ -250,8 +250,8 @@ mod tests {
         }
         let default_palette = Palette::category10();
         let palette: &[String] = match style.palette {
-            Some(ref p) => &p.0,
-            None => default_palette.colors(),
+            Some(ref p) if !p.0.is_empty() => &p.0,
+            _ => default_palette.colors(),
         };
         let mut next = start;
         let mut out: Vec<CategoryEntry> = ordered
@@ -306,9 +306,18 @@ mod tests {
         };
         for _ in 0..400 {
             // Repeated names in `order`, and repeated keys in colours and
-            // labels, where the first one wins.
+            // labels, where the first one wins. The palette is the default,
+            // empty (which falls back to the default) or short (so it wraps).
+            let palette = match next() % 3 {
+                0 => None,
+                1 => Some(crate::plot::clustermap::CategoryPalette(Vec::new())),
+                _ => Some(crate::plot::clustermap::CategoryPalette(vec![
+                    "#111111".into(),
+                    "#222222".into(),
+                ])),
+            };
             let style = CategoryStyle {
-                palette: None,
+                palette,
                 colors: pick(4)
                     .into_iter()
                     .enumerate()

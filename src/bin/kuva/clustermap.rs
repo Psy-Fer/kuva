@@ -10,7 +10,7 @@ use kuva::render::plots::Plot;
 use kuva::render::render::render_multiple;
 
 use crate::data::{parse_colormap, ColSpec, DataTable, HeaderMode, InputArgs, NaSet};
-use crate::layout_args::{apply_base_args, BaseArgs};
+use crate::layout_args::{apply_base_args, parse_finite, parse_non_negative, BaseArgs};
 use crate::output::write_output;
 
 /// Clustered and annotated heatmap from a wide matrix (first column as row labels).
@@ -82,7 +82,7 @@ pub struct ClustermapArgs {
     pub row_labels_left: bool,
 
     /// Slant of the column labels in degrees: 0 flat, 45 (default), 90 vertical.
-    #[arg(long, value_name = "DEG")]
+    #[arg(long, value_name = "DEG", allow_hyphen_values = true, value_parser = parse_finite)]
     pub col_label_rotation: Option<f64>,
 
     /// Fixed cell size in pixels, `W` or `WxH`; the canvas grows to fit the table.
@@ -90,7 +90,7 @@ pub struct ClustermapArgs {
     pub cell_size: Option<String>,
 
     /// Gap between cells in pixels (0 makes them touch).
-    #[arg(long, value_name = "PX")]
+    #[arg(long, value_name = "PX", value_parser = parse_non_negative)]
     pub cell_gap: Option<f64>,
 
     /// Legend text for missing values in cells and strips (default `NA`), e.g. `No call`.
@@ -367,9 +367,6 @@ pub fn run(args: ClustermapArgs) -> Result<(), String> {
         cm = cm.with_row_labels_position(RowLabelSide::Left);
     }
     if let Some(deg) = args.col_label_rotation {
-        if !deg.is_finite() {
-            return Err(format!("--col-label-rotation: '{deg}' must be finite"));
-        }
         cm = cm.with_col_label_rotation(deg);
     }
     if let Some(ref spec) = args.cell_size {
@@ -377,11 +374,6 @@ pub fn run(args: ClustermapArgs) -> Result<(), String> {
         cm = cm.with_cell_size(w, h);
     }
     if let Some(gap) = args.cell_gap {
-        if !gap.is_finite() || gap < 0.0 {
-            return Err(format!(
-                "--cell-gap: '{gap}' must be finite and non-negative"
-            ));
-        }
         cm = cm.with_cell_gap(gap);
     }
     if args.annot_next_to_cells {

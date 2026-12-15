@@ -1727,12 +1727,14 @@ impl Plot {
                     .iter()
                     .flatten()
                     .cloned()
+                    .filter(|v| v.is_finite())
                     .fold(f64::INFINITY, f64::min);
                 let max = hm
                     .data
                     .iter()
                     .flatten()
                     .cloned()
+                    .filter(|v| v.is_finite())
                     .fold(f64::NEG_INFINITY, f64::max);
                 colorbar_linear(&cmap_of(&hm.color_map), min, max, hm.legend_label.clone())
             }
@@ -1817,11 +1819,13 @@ impl Plot {
                     .iter()
                     .flatten()
                     .cloned()
+                    .filter(|v| v.is_finite())
                     .fold(f64::INFINITY, f64::min);
                 let max = values
                     .iter()
                     .flatten()
                     .cloned()
+                    .filter(|v| v.is_finite())
                     .fold(f64::NEG_INFINITY, f64::max);
                 colorbar_linear(&cmap_of(&cm.color_map), min, max, cm.legend_label.clone())
             }

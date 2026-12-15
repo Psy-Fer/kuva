@@ -715,3 +715,57 @@ fn small_scale_data_preserves_zscore_and_color_contrast() {
         "small-scale row should not collapse to 0.00 z-score"
     );
 }
+
+/// Fill colours of the `<rect>`s that are `size` px square, in document order.
+fn square_fills(svg: &str, size: &str) -> Vec<String> {
+    svg.split("<rect")
+        .skip(1)
+        .filter(|r| {
+            r.contains(&format!("width=\"{size}\"")) && r.contains(&format!("height=\"{size}\""))
+        })
+        .filter_map(|r| {
+            let start = r.find("fill=\"")? + 6;
+            Some(r[start..start + r[start..].find('"')?].to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn an_infinite_cell_does_not_flatten_the_other_colours() {
+    // The colour range included the infinite cell, so the span was infinite
+    // and every finite cell got the bottom colour, and the colour bar was
+    // left out.
+    let cm = Clustermap::new()
+        .with_data(vec![vec![1.0, 2.0], vec![3.0, f64::INFINITY]])
+        .with_cluster_rows(false)
+        .with_cluster_cols(false)
+        .with_cell_size(20.0, 20.0)
+        .with_cell_gap(0.0)
+        .with_legend("value");
+    let svg = render(cm, "Infinite cell");
+    write("infinite_cell", &svg);
+    let fills = square_fills(&svg, "20");
+    assert_eq!(fills.len(), 4, "{fills:?}");
+    assert!(
+        fills[0] != fills[1] && fills[1] != fills[2] && fills[0] != fills[2],
+        "finite cells share a colour: {fills:?}"
+    );
+    assert_eq!(fills[3], kuva::plot::clustermap::NA_COLOR, "{fills:?}");
+    assert!(svg.contains(">value</text>"), "colour bar missing");
+}
+
+#[test]
+fn a_row_that_differs_only_by_rounding_error_z_scores_to_zero() {
+    use kuva::plot::clustermap::ClustermapNorm;
+    // 0.1 + 0.2 is 0.30000000000000004. Without a relative cutoff the
+    // rounding error alone gave z-scores of -0.71 and 1.41.
+    let cm = Clustermap::new()
+        .with_data(vec![vec![0.3, 0.1 + 0.2, 0.3], vec![1.0, 2.0, 3.0]])
+        .with_cluster_rows(false)
+        .with_cluster_cols(false)
+        .with_normalization(ClustermapNorm::RowZScore)
+        .with_values();
+    let svg = render(cm, "Rounding error z-score");
+    assert_eq!(svg.matches(">0.00</text>").count(), 4, "{svg}");
+    assert!(svg.contains(">-1.22</text>") && svg.contains(">1.22</text>"));
+}

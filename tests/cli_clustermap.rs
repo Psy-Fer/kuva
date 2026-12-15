@@ -201,15 +201,19 @@ fn ragged_rows_follow_the_header_width() {
 #[test]
 fn non_finite_rotation_and_cell_gap_error() {
     let input = "gene\ts1\ts2\ng1\t1\t2\ng2\t3\t4\n";
-    for args in [
-        &["clustermap", "--col-label-rotation", "NaN"][..],
-        &["clustermap", "--col-label-rotation", "inf"][..],
-        &["clustermap", "--cell-gap", "NaN"][..],
-        &["clustermap", "--cell-gap=-2"][..],
+    for (args, msg) in [
+        (&["clustermap", "--col-label-rotation", "NaN"][..], "finite"),
+        (&["clustermap", "--col-label-rotation", "inf"][..], "finite"),
+        (&["clustermap", "--cell-gap", "NaN"][..], "finite"),
+        (&["clustermap", "--cell-gap=-2"][..], "zero or positive"),
     ] {
         let (_, stderr, code) = run_stdin(args, input);
-        assert_eq!(code, 1, "expected error for {args:?}, got: {stderr}");
+        assert_ne!(code, 0, "expected error for {args:?}, got: {stderr}");
+        assert!(stderr.contains(msg), "{args:?}: {stderr}");
     }
+    // Negative rotations are allowed (the slant uses the absolute value).
+    let (_, stderr, code) = run_stdin(&["clustermap", "--col-label-rotation", "-30"], input);
+    assert_eq!(code, 0, "{stderr}");
 }
 
 #[test]

@@ -267,7 +267,7 @@ fn trees_whose_leaves_repeat_a_label_cannot_grow_the_body() {
     let warned = mismatched(&scene);
     assert_eq!(warned.len(), 2, "{warned:?}");
     assert!(
-        warned[0].contains("row tree has 20000 leaves but only 1 match"),
+        warned[0].contains("row tree has 20000 leaves but only 1 could be matched"),
         "{}",
         warned[0]
     );
@@ -306,4 +306,104 @@ fn a_tree_that_matches_the_axis_is_drawn_without_a_warning() {
     let t = texts(&repeated);
     assert_eq!(t.iter().filter(|s| *s == "c").count(), 1, "{t:?}");
     assert_eq!(lines(&repeated), lines(&no_tree), "dendrogram still drawn");
+}
+
+fn duplicate_warnings(scene: &Scene) -> Vec<String> {
+    scene
+        .warnings
+        .iter()
+        .filter(|w| w.code == "clustermap.duplicate_labels")
+        .map(|w| w.message.clone())
+        .collect()
+}
+
+#[test]
+fn a_supplied_tree_takes_rows_with_a_repeated_label_in_data_order() {
+    // Rows 0 and 1 are both "A". The tree's leaves are A, B, A, so the body
+    // is row 0, row 2, row 1. Each label used to map to one row, so the two
+    // "A" leaves both found row 1 and row 0 was dropped.
+    let cm = || {
+        Clustermap::new()
+            .with_data(vec![vec![1.0], vec![10.0], vec![5.0]])
+            .with_row_labels(["A", "A", "B"])
+            .with_col_labels(["S"])
+            .with_cluster_cols(false)
+            .with_values()
+    };
+    let scene = render(cm().with_row_tree(star(3, |i| ["A", "B", "A"][i].into())));
+    assert!(mismatched(&scene).is_empty(), "{:?}", scene.warnings);
+    let t = texts(&scene);
+    let pos = |s: &str| {
+        t.iter()
+            .position(|x| x == s)
+            .unwrap_or_else(|| panic!("{s} missing: {t:?}"))
+    };
+    assert!(
+        pos("1.00") < pos("5.00") && pos("5.00") < pos("10.00"),
+        "{t:?}"
+    );
+
+    // The dendrogram lines up with the body, so it is drawn.
+    let lines = |scene: &Scene| {
+        scene
+            .elements
+            .iter()
+            .filter(|p| matches!(p, kuva::render::render::Primitive::Line { .. }))
+            .count()
+    };
+    let no_tree = render(cm().with_cluster_rows(false));
+    assert!(lines(&scene) > lines(&no_tree));
+
+    // A third "A" leaf has no row left, so the tree no longer matches.
+    let extra = render(cm().with_row_tree(star(4, |i| ["A", "B", "A", "A"][i].into())));
+    assert_eq!(mismatched(&extra).len(), 1, "{:?}", extra.warnings);
+    assert_eq!(texts(&extra).iter().filter(|s| *s == "1.00").count(), 1);
+}
+
+#[test]
+fn repeated_row_or_column_labels_are_kept_with_a_warning() {
+    let scene = render(
+        Clustermap::new()
+            .with_data(vec![vec![1.0, 2.0], vec![10.0, 20.0], vec![1.1, 2.1]])
+            .with_row_labels(["GeneA", "GeneA", "GeneB"])
+            .with_col_labels(["S", "S"])
+            .with_values(),
+    );
+    let warned = duplicate_warnings(&scene);
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    assert!(
+        warned[0].contains("row labels repeat ('GeneA')"),
+        "{}",
+        warned[0]
+    );
+    assert!(
+        warned[1].contains("column labels repeat ('S')"),
+        "{}",
+        warned[1]
+    );
+    let t = texts(&scene);
+    for v in ["1.00", "2.00", "10.00", "20.00", "1.10", "2.10"] {
+        assert!(t.iter().any(|x| x == v), "{v} missing: {t:?}");
+    }
+
+    // Several repeated labels are named by the first, with a count of the rest.
+    let many = render(
+        Clustermap::new()
+            .with_data(vec![vec![1.0]; 5])
+            .with_row_labels(["b", "a", "b", "a", "c"]),
+    );
+    let warned = duplicate_warnings(&many);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("('b' and 1 more)"), "{}", warned[0]);
+
+    // Unique labels, or none, add no warning.
+    let unique = render(
+        Clustermap::new()
+            .with_data(vec![vec![1.0, 2.0], vec![3.0, 4.0]])
+            .with_row_labels(["a", "b"])
+            .with_col_labels(["a", "b"]),
+    );
+    assert!(duplicate_warnings(&unique).is_empty());
+    let unlabelled = render(Clustermap::new().with_data(vec![vec![1.0, 2.0], vec![3.0, 4.0]]));
+    assert!(duplicate_warnings(&unlabelled).is_empty());
 }
