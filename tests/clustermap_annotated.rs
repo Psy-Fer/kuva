@@ -737,14 +737,17 @@ fn an_infinite_cell_does_not_flatten_the_other_colours() {
     // left out.
     let cm = Clustermap::new()
         .with_data(vec![vec![1.0, 2.0], vec![3.0, f64::INFINITY]])
+        .with_row_labels(["r1", "r2"])
+        .with_col_labels(["c1", "c2"])
         .with_cluster_rows(false)
         .with_cluster_cols(false)
-        .with_cell_size(20.0, 20.0)
+        .with_cell_size(80.0, 80.0)
         .with_cell_gap(0.0)
+        .with_values()
         .with_legend("value");
     let svg = render(cm, "Infinite cell");
     write("infinite_cell", &svg);
-    let fills = square_fills(&svg, "20");
+    let fills = square_fills(&svg, "80");
     assert_eq!(fills.len(), 4, "{fills:?}");
     assert!(
         fills[0] != fills[1] && fills[1] != fills[2] && fills[0] != fills[2],
