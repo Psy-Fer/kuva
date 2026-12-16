@@ -22,11 +22,12 @@ fn palette() -> Vec<&'static str> {
 fn make_entries(n: usize) -> Vec<LegendEntry> {
     let pal = palette();
     (0..n)
-        .map(|i| LegendEntry {
-            label: format!("Category {}", i + 1),
-            color: pal[i % pal.len()].to_string(),
-            shape: LegendShape::Rect,
-            dasharray: None,
+        .map(|i| {
+            LegendEntry::new(
+                format!("Category {}", i + 1),
+                pal[i % pal.len()].to_string(),
+                LegendShape::Rect,
+            )
         })
         .collect()
 }

@@ -104,18 +104,12 @@ fn y_label_wrap_produces_multiple_rotated_texts() {
 fn legend_wrap_splits_long_labels() {
     let plots = scatter_plots();
     let entries = vec![
-        LegendEntry {
-            label: "A very long legend label that should wrap".into(),
-            color: "steelblue".into(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        },
-        LegendEntry {
-            label: "Short".into(),
-            color: "tomato".into(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        },
+        LegendEntry::new(
+            "A very long legend label that should wrap",
+            "steelblue",
+            LegendShape::Rect,
+        ),
+        LegendEntry::new("Short", "tomato", LegendShape::Rect),
     ];
     let layout = Layout::auto_from_plots(&plots)
         .with_legend_entries(entries)
@@ -133,12 +127,7 @@ fn legend_wrap_splits_long_labels() {
 #[test]
 fn legend_wrap_title() {
     let plots = scatter_plots();
-    let entries = vec![LegendEntry {
-        label: "Item".into(),
-        color: "steelblue".into(),
-        shape: LegendShape::Rect,
-        dasharray: None,
-    }];
+    let entries = vec![LegendEntry::new("Item", "steelblue", LegendShape::Rect)];
     let layout = Layout::auto_from_plots(&plots)
         .with_legend_entries(entries)
         .with_legend_title("A long legend title that wraps")
@@ -157,12 +146,11 @@ fn legend_wrap_title() {
 #[test]
 fn global_wrap_applies_to_all() {
     let plots = scatter_plots();
-    let entries = vec![LegendEntry {
-        label: "This is a long legend entry label".into(),
-        color: "steelblue".into(),
-        shape: LegendShape::Rect,
-        dasharray: None,
-    }];
+    let entries = vec![LegendEntry::new(
+        "This is a long legend entry label",
+        "steelblue",
+        LegendShape::Rect,
+    )];
     let layout = Layout::auto_from_plots(&plots)
         .with_title("This is a long title that should wrap on all elements")
         .with_x_label("This is a long x-axis label")
@@ -302,18 +290,12 @@ fn grouped_legend_wrap() {
         .with_legend_group(
             "A long group title that wraps",
             vec![
-                LegendEntry {
-                    label: "Entry with a long label text".into(),
-                    color: "steelblue".into(),
-                    shape: LegendShape::Rect,
-                    dasharray: None,
-                },
-                LegendEntry {
-                    label: "Short".into(),
-                    color: "tomato".into(),
-                    shape: LegendShape::Rect,
-                    dasharray: None,
-                },
+                LegendEntry::new(
+                    "Entry with a long label text",
+                    "steelblue",
+                    LegendShape::Rect,
+                ),
+                LegendEntry::new("Short", "tomato", LegendShape::Rect),
             ],
         )
         .with_legend_wrap(15);
@@ -338,18 +320,16 @@ fn outside_bottom_legend_wrap_adjusts_height() {
 
     let plots1 = scatter_plots();
     let entries = vec![
-        LegendEntry {
-            label: "A very long legend entry that should definitely wrap".into(),
-            color: "steelblue".into(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        },
-        LegendEntry {
-            label: "Another long entry for good measure here".into(),
-            color: "tomato".into(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        },
+        LegendEntry::new(
+            "A very long legend entry that should definitely wrap",
+            "steelblue",
+            LegendShape::Rect,
+        ),
+        LegendEntry::new(
+            "Another long entry for good measure here",
+            "tomato",
+            LegendShape::Rect,
+        ),
     ];
     let layout = Layout::auto_from_plots(&plots1)
         .with_legend_entries(entries.clone())
@@ -382,18 +362,8 @@ fn outside_bottom_legend_no_wrap_renders_entries() {
 
     let plots = scatter_plots();
     let entries = vec![
-        LegendEntry {
-            label: "Alpha".into(),
-            color: "steelblue".into(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        },
-        LegendEntry {
-            label: "Beta".into(),
-            color: "tomato".into(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        },
+        LegendEntry::new("Alpha", "steelblue", LegendShape::Rect),
+        LegendEntry::new("Beta", "tomato", LegendShape::Rect),
     ];
     let layout = Layout::auto_from_plots(&plots)
         .with_legend_entries(entries)
@@ -467,12 +437,7 @@ fn assert_labels_on_canvas(out: &str, prefix: &str) {
 
 fn group_entries(n: usize) -> Vec<LegendEntry> {
     (1..=n)
-        .map(|i| LegendEntry {
-            label: format!("Group {i}"),
-            color: "steelblue".into(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        })
+        .map(|i| LegendEntry::new(format!("Group {i}"), "steelblue", LegendShape::Rect))
         .collect()
 }
 
@@ -552,11 +517,12 @@ fn reflowed_legend_survives_later_legend_builders() {
 fn reflowed_legend_with_wrap_does_not_overprint() {
     let plots = scatter_plots();
     let entries: Vec<LegendEntry> = (1..=40)
-        .map(|i| LegendEntry {
-            label: format!("Sample {i} long descriptive name"),
-            color: "steelblue".into(),
-            shape: LegendShape::Rect,
-            dasharray: None,
+        .map(|i| {
+            LegendEntry::new(
+                format!("Sample {i} long descriptive name"),
+                "steelblue",
+                LegendShape::Rect,
+            )
         })
         .collect();
     let layout = Layout::auto_from_plots(&plots)

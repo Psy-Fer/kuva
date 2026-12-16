@@ -78,10 +78,8 @@ use crate::plot::legend::LegendEntry;
 /// use kuva::prelude::*;
 ///
 /// let entries = vec![
-///     LegendEntry { label: "Treatment".into(), color: "#4477AA".into(),
-///                   shape: LegendShape::Rect, dasharray: None },
-///     LegendEntry { label: "Control".into(),   color: "#EE6677".into(),
-///                   shape: LegendShape::Rect, dasharray: None },
+///     LegendEntry::new("Treatment", "#4477AA", LegendShape::Rect),
+///     LegendEntry::new("Control", "#EE6677", LegendShape::Rect),
 /// ];
 ///
 /// let lp = LegendPlot::from_entries(entries)

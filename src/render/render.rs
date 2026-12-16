@@ -1465,6 +1465,29 @@ fn add_scatter(scatter: &ScatterPlot, scene: &mut Scene, computed: &ComputedLayo
     }
 }
 
+/// The colour a line outline is drawn in: as given, or turned to grey (by relative
+/// luminance) in black-and-white mode.
+fn outline_color(computed: &ComputedLayout, color: &str) -> Color {
+    let c = Color::from(color);
+    if !computed.bw_mode {
+        return c;
+    }
+    match c.to_rgb() {
+        Some(rgb) => {
+            // Back from linear luminance to an sRGB grey level.
+            let l = Color::relative_luminance(rgb);
+            let v = if l <= 0.0031308 {
+                12.92 * l
+            } else {
+                1.055 * l.powf(1.0 / 2.4) - 0.055
+            };
+            let g = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+            Color::Rgb(g, g, g)
+        }
+        None => c,
+    }
+}
+
 fn add_line(line: &LinePlot, scene: &mut Scene, computed: &ComputedLayout, bw_idx: usize) {
     // In interactive mode, wrap the entire series so legend toggle can mute it.
     let interactive_group = computed.interactive && line.legend_label.is_some();
@@ -1540,7 +1563,21 @@ fn add_line(line: &LinePlot, scene: &mut Scene, computed: &ComputedLayout, bw_id
         } else {
             (Color::from(&line.color), line.line_style.dasharray())
         };
-        for points in runs.into_iter().filter(|r| r.len() >= 2) {
+        let runs: Vec<Vec<(f64, f64)>> = runs.into_iter().filter(|r| r.len() >= 2).collect();
+        // The outline goes under every run first, so where the line crosses itself the
+        // line stays on top of its own outline.
+        if let Some((ref color, width)) = line.outline {
+            let halo = outline_color(computed, color);
+            for points in &runs {
+                scene.add(Primitive::PolyLine {
+                    points: points.clone(),
+                    stroke: halo.clone(),
+                    stroke_width: line.stroke_width + 2.0 * width,
+                    stroke_dasharray: line_da.clone(),
+                });
+            }
+        }
+        for points in runs {
             scene.add(Primitive::PolyLine {
                 points,
                 stroke: line_stroke.clone(),
@@ -10059,15 +10096,21 @@ fn render_legend_entry(
                 legend_x + computed.legend_swatch_x + swatch_len,
             );
             let line_w = computed.axis_stroke_width * 2.0;
-            // A line has no edge to stroke, so the outline is a wider line underneath.
-            if let Some(outline) = legend_swatch_outline(computed, &stroke) {
+            // A line has no edge to stroke, so an outline is a wider line underneath: the
+            // series' own (`LinePlot::with_outline`), or else the automatic one for a
+            // swatch too close to the background.
+            let outline = match &entry.outline {
+                Some((color, width)) => Some((outline_color(computed, color), *width)),
+                None => legend_swatch_outline(computed, &stroke).map(|c| (c, outline_w)),
+            };
+            if let Some((color, width)) = outline {
                 scene.add(Primitive::Line {
                     x1,
                     y1: swatch_cy,
                     x2,
                     y2: swatch_cy,
-                    stroke: outline,
-                    stroke_width: line_w + 2.0 * outline_w,
+                    stroke: color,
+                    stroke_width: line_w + 2.0 * width,
                     stroke_dasharray: dasharray.clone(),
                 });
             }
@@ -13375,6 +13418,7 @@ fn add_dice_legends(dp: &DicePlot, scene: &mut Scene, computed: &ComputedLayout)
                 color: color.clone(),
                 shape: LegendShape::Circle,
                 dasharray: None,
+                outline: None,
             })
             .collect();
         let legend = Legend {
@@ -13627,6 +13671,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: barval.color.clone(),
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -13638,6 +13683,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: line.color.clone(),
                         shape: LegendShape::Line,
                         dasharray: line.line_style.dasharray(),
+                        outline: line.outline.clone(),
                     });
                 }
             }
@@ -13649,6 +13695,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: pareto.color.clone(),
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                     if let Some(ref label) = pareto.line_legend_label {
@@ -13657,6 +13704,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: pareto.line_color.clone(),
                             shape: LegendShape::Line,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                     // Decode the bucketed "Other" stack, if any -- one entry per
@@ -13672,6 +13720,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                                     color: palette[i % palette.len()].to_string(),
                                     shape: LegendShape::Rect,
                                     dasharray: None,
+                                    outline: None,
                                 });
                             }
                         }
@@ -13685,6 +13734,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: scatter.color.clone(),
                         shape: LegendShape::Marker(scatter.marker),
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -13695,6 +13745,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: series.color.clone(),
                         shape: LegendShape::Circle,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -13727,6 +13778,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: (*color).clone(),
                         shape: LegendShape::Rect,
                         dasharray: None,
+                        outline: None,
                     })
                 }
                 // CIGAR operation entries, appended after the motifs so the
@@ -13739,6 +13791,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: brickplot.cigar_color(op).to_string(),
                         shape: LegendShape::Rect,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -13749,6 +13802,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: boxplot.color.clone(),
                         shape: LegendShape::Rect,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -13759,6 +13813,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: violin.color.clone(),
                         shape: LegendShape::Rect,
                         dasharray: None,
+                        outline: None,
                     });
                 }
                 if let Some(label) = &violin.split_legend_label {
@@ -13767,6 +13822,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: violin.split_color.clone(),
                         shape: LegendShape::Rect,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -13777,6 +13833,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: hist.color.clone(),
                         shape: LegendShape::Rect,
                         dasharray: None,
+                        outline: None,
                     });
                 }
                 // Stacked/overlaid group series each contribute their own entry.
@@ -13787,6 +13844,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: g.color.clone(),
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -13798,6 +13856,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: wp.color_positive.clone(),
                         shape: LegendShape::Rect,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -13812,6 +13871,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                                 color,
                                 shape: LegendShape::Circle,
                                 dasharray: None,
+                                outline: None,
                             });
                         }
                     } else if let Some(ref label) = sp.legend_label {
@@ -13821,6 +13881,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                                 color: sp.color.clone(),
                                 shape: LegendShape::Circle,
                                 dasharray: None,
+                                outline: None,
                             });
                         }
                     }
@@ -13847,6 +13908,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -13858,6 +13920,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: lp.color.clone(),
                         shape: LegendShape::Circle,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -13869,12 +13932,14 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: sp.color_up.clone(),
                             shape: LegendShape::Circle,
                             dasharray: None,
+                            outline: None,
                         });
                         entries.push(LegendEntry {
                             label: "Decrease".into(),
                             color: sp.color_down.clone(),
                             shape: LegendShape::Circle,
                             dasharray: None,
+                            outline: None,
                         });
                     } else if let Some(ref gc) = sp.group_colors {
                         // Per-group: one entry per row
@@ -13885,6 +13950,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                                 color,
                                 shape: LegendShape::Circle,
                                 dasharray: None,
+                                outline: None,
                             });
                         }
                     } else {
@@ -13895,6 +13961,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                                 color: sp.color.clone(),
                                 shape: LegendShape::Circle,
                                 dasharray: None,
+                                outline: None,
                             });
                         }
                     }
@@ -13921,6 +13988,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Line,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -13932,6 +14000,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: "gray".into(),
                         shape: LegendShape::Rect,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -13954,6 +14023,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: slice.color.clone(),
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -13965,18 +14035,21 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: vp.color_up.clone(),
                         shape: LegendShape::Circle,
                         dasharray: None,
+                        outline: None,
                     });
                     entries.push(LegendEntry {
                         label: "Down".into(),
                         color: vp.color_down.clone(),
                         shape: LegendShape::Circle,
                         dasharray: None,
+                        outline: None,
                     });
                     entries.push(LegendEntry {
                         label: "NS".into(),
                         color: vp.color_ns.clone(),
                         shape: LegendShape::Circle,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -13987,12 +14060,14 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: "#cc3333".into(),
                         shape: LegendShape::Line,
                         dasharray: Some("4 4".into()),
+                        outline: None,
                     });
                     entries.push(LegendEntry {
                         label: "Suggestive".into(),
                         color: "#888888".into(),
                         shape: LegendShape::Line,
                         dasharray: Some("4 4".into()),
+                        outline: None,
                     });
                 }
             }
@@ -14007,6 +14082,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: "#444444".into(),
                             shape: LegendShape::CircleSize(radius_at_pct),
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14019,6 +14095,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: sa.resolve_color(k).to_string(),
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14030,6 +14107,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: cp.color_up.clone(),
                         shape: LegendShape::Rect,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -14058,6 +14136,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14076,6 +14155,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14100,6 +14180,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                                     color,
                                     shape: LegendShape::Circle,
                                     dasharray: None,
+                                    outline: None,
                                 });
                                 gi += 1;
                             }
@@ -14125,6 +14206,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                                 color,
                                 shape: LegendShape::Circle,
                                 dasharray: None,
+                                outline: None,
                             });
                         }
                     }
@@ -14142,6 +14224,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: line_color,
                             shape: LegendShape::Line,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14163,6 +14246,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: color.clone(),
                             shape: LegendShape::Line,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14181,6 +14265,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14192,6 +14277,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: dp.color.clone(),
                         shape: LegendShape::Line,
                         dasharray: dp.line_dash.clone(),
+                        outline: None,
                     });
                 }
             }
@@ -14209,6 +14295,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14228,6 +14315,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                                 color,
                                 shape: LegendShape::Circle,
                                 dasharray: None,
+                                outline: None,
                             });
                         }
                     }
@@ -14244,6 +14332,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: fallback[i % fallback.len()].to_string(),
                             shape: LegendShape::Circle,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14255,6 +14344,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: s.color.clone(),
                         shape: LegendShape::Marker(s.marker),
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -14265,6 +14355,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: s.color.clone(),
                         shape: LegendShape::Rect,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -14275,6 +14366,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: color.clone(),
                         shape: LegendShape::Circle,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -14300,6 +14392,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Line,
                             dasharray: group.dasharray.clone(),
+                            outline: None,
                         });
                     }
                 }
@@ -14326,6 +14419,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Line,
                             dasharray: group.dasharray.clone(),
+                            outline: None,
                         });
                     }
                 }
@@ -14346,6 +14440,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Marker(group.scatter.marker),
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14361,6 +14456,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Circle,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14374,6 +14470,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: pp.color.clone(),
                             shape: LegendShape::Line,
                             dasharray: None,
+                            outline: None,
                         });
                     } else {
                         for (i, g) in groups.iter().enumerate() {
@@ -14382,6 +14479,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                                 color: pp.color_for_group_idx(i),
                                 shape: LegendShape::Line,
                                 dasharray: None,
+                                outline: None,
                             });
                         }
                     }
@@ -14396,6 +14494,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: mp.color_for_row_idx(i),
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14416,6 +14515,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Line,
                             dasharray: ep.line_dash.clone(),
+                            outline: None,
                         });
                     }
                 }
@@ -14436,6 +14536,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Circle,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14449,6 +14550,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                                 color: sg.resolve_color(k).to_string(),
                                 shape: LegendShape::Rect,
                                 dasharray: None,
+                                outline: None,
                             });
                         }
                     }
@@ -14466,6 +14568,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                                 color,
                                 shape: LegendShape::Line,
                                 dasharray: s.dasharray.clone(),
+                                outline: None,
                             });
                         }
                     }
@@ -14480,6 +14583,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                                 color,
                                 shape: LegendShape::Line,
                                 dasharray: Some("6,3".to_string()),
+                                outline: None,
                             });
                         }
                     }
@@ -14497,6 +14601,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Line,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14529,6 +14634,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14544,6 +14650,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color,
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14569,12 +14676,14 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: left_color,
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                         entries.push(LegendEntry {
                             label: pp.right_label.clone(),
                             color: right_color,
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     } else {
                         // Multi-series: one entry per series
@@ -14588,6 +14697,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                                 color,
                                 shape: LegendShape::Rect,
                                 dasharray: None,
+                                outline: None,
                             });
                         }
                     }
@@ -14608,6 +14718,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: cat.color.clone(),
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14620,6 +14731,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                             color: s.pos_color.clone(),
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         });
                     }
                 }
@@ -14631,6 +14743,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: q.color.clone(),
                         shape: LegendShape::Line,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -14642,6 +14755,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: q.color.clone(),
                         shape: LegendShape::Line,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -14656,6 +14770,7 @@ pub fn collect_legend_entries(plots: &[Plot]) -> Vec<LegendEntry> {
                         color: format!("rgb({},{},{})", rgb[0], rgb[1], rgb[2]),
                         shape: LegendShape::Rect,
                         dasharray: None,
+                        outline: None,
                     });
                 }
             }
@@ -18627,6 +18742,7 @@ pub fn render_multiple(plots: Vec<Plot>, layout: Layout) -> Scene {
                 color: "#444444".into(),
                 shape: LegendShape::CircleSize(radius_at_pct),
                 dasharray: None,
+                outline: None,
             });
         }
         let title = dp.size_label.as_deref().unwrap_or("");

@@ -158,12 +158,7 @@ fn scatter_with_legend() -> Vec<Plot> {
 fn legend_entries() -> Vec<LegendEntry> {
     ["Wild type control", "Knock-out, replicate 2"]
         .iter()
-        .map(|l| LegendEntry {
-            label: l.to_string(),
-            color: "#336699".into(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        })
+        .map(|l| LegendEntry::new(l.to_string(), "#336699", LegendShape::Rect))
         .collect()
 }
 

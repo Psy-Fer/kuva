@@ -162,12 +162,7 @@ fn legend_columns_with_labels_that_wrap_to_many_lines() {
         // the old searches took about 0.2 x 60,000^2 steps for this shape.
         let entries: Vec<LegendEntry> = [60_000, 60_000, 60_000, 60_000, 30_000]
             .into_iter()
-            .map(|n| LegendEntry {
-                label: "x ".repeat(n),
-                color: "#336699".into(),
-                shape: LegendShape::Rect,
-                dasharray: None,
-            })
+            .map(|n| LegendEntry::new("x ".repeat(n), "#336699", LegendShape::Rect))
             .collect();
         let plots = vec![Plot::Scatter(
             ScatterPlot::new().with_data(vec![(0.0, 0.0)]),

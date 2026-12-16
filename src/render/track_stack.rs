@@ -959,6 +959,7 @@ impl Track for IntervalTrack {
                     color: cs[i % cs.len()].to_svg_string(),
                     shape: LegendShape::Rect,
                     dasharray: None,
+                    outline: None,
                 })
                 .collect(),
             _ => Vec::new(),
@@ -1147,6 +1148,7 @@ impl Track for VariantTrack {
                 color: g.color.to_svg_string(),
                 shape: LegendShape::Line,
                 dasharray: None,
+                outline: None,
             })
             .collect()
     }
@@ -1633,6 +1635,7 @@ mod tests {
             color: "#000000".into(),
             shape: LegendShape::Line,
             dasharray: None,
+            outline: None,
         }
     }
 

@@ -95,6 +95,20 @@ let plot = LinePlot::new()
     .with_line_style(LineStyle::Custom("12 3 3 3".into()));
 ```
 
+### Outline
+
+`.with_outline(color, width)` draws a wider line in `color` underneath, sticking out `width` pixels on each side. It keeps a line readable over busy content, for example a path drawn over a heatmap with its values printed in the cells. A dashed line's outline follows the dashes, the legend swatch shows the same outline, and in black-and-white mode the outline colour is turned to grey.
+
+```rust,no_run
+# use kuva::plot::LinePlot;
+let path = LinePlot::new()
+    .with_data(vec![(1.0_f64, 1.0_f64), (2.0, 2.0), (3.0, 3.0)])
+    .with_color("#d62728")
+    .with_outline("white", 1.5);
+```
+
+There is no line opacity option yet, and no CLI flag for the outline.
+
 ---
 
 ## Area plot
@@ -295,6 +309,7 @@ let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
 | `.with_data(iter)` | Set (x, y) data; accepts any `Into<f64>` numeric type |
 | `.with_color(s)` | Set line color (CSS color string) |
 | `.with_stroke_width(w)` | Set stroke width in pixels (default `2.0`) |
+| `.with_outline(color, w)` | Draw an outline `w` px wide on each side under the line; the legend swatch shows it too |
 | `.with_legend(s)` | Attach a legend label to this series |
 | `.with_line_style(LineStyle)` | Set stroke style explicitly |
 | `.with_dashed()` | Shorthand for `LineStyle::Dashed` |

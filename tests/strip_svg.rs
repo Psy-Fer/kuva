@@ -337,11 +337,8 @@ fn test_strip_point_colors_with_legend() {
     // Manual legend — one circle swatch per motif category
     let legend_entries: Vec<LegendEntry> = motifs
         .iter()
-        .map(|(label, color)| LegendEntry {
-            label: label.to_string(),
-            color: color.to_string(),
-            shape: LegendShape::Circle,
-            dasharray: None,
+        .map(|(label, color)| {
+            LegendEntry::new(label.to_string(), color.to_string(), LegendShape::Circle)
         })
         .collect();
 
@@ -463,18 +460,12 @@ fn test_strip_styled_group() {
         .with_point_size(5.0);
 
     let legend_entries = vec![
-        LegendEntry {
-            label: "Control".into(),
-            color: "steelblue".into(),
-            shape: LegendShape::Circle,
-            dasharray: None,
-        },
-        LegendEntry {
-            label: "Treatment".into(),
-            color: "tomato".into(),
-            shape: LegendShape::Marker(MarkerShape::Triangle),
-            dasharray: None,
-        },
+        LegendEntry::new("Control", "steelblue", LegendShape::Circle),
+        LegendEntry::new(
+            "Treatment",
+            "tomato",
+            LegendShape::Marker(MarkerShape::Triangle),
+        ),
     ];
 
     let plots = vec![Plot::Strip(strip)];

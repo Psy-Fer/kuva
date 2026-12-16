@@ -2199,6 +2199,7 @@ impl Layout {
                             color: e.color,
                             shape: LegendShape::Rect,
                             dasharray: None,
+                            outline: None,
                         })
                         .collect();
                     layout = layout.with_legend_group(title, entries);

@@ -247,12 +247,11 @@ fn outside_bottom_columns() {
                 .with_color(*color)
                 .with_size(5.0),
         ));
-        entries.push(LegendEntry {
-            label: (*label).to_string(),
-            color: (*color).to_string(),
-            shape: LegendShape::Circle,
-            dasharray: None,
-        });
+        entries.push(LegendEntry::new(
+            (*label).to_string(),
+            (*color).to_string(),
+            LegendShape::Circle,
+        ));
     }
 
     let layout = Layout::auto_from_plots(&plots)
@@ -270,11 +269,12 @@ fn outside_bottom_columns() {
 fn standalone_with_title() {
     let entries: Vec<LegendEntry> = GROUPS
         .iter()
-        .map(|(label, color, _)| LegendEntry {
-            label: (*label).to_string(),
-            color: (*color).to_string(),
-            shape: LegendShape::Rect,
-            dasharray: None,
+        .map(|(label, color, _)| {
+            LegendEntry::new(
+                (*label).to_string(),
+                (*color).to_string(),
+                LegendShape::Rect,
+            )
         })
         .collect();
 

@@ -10,12 +10,7 @@ fn layout() -> Layout {
 }
 
 fn entry(label: &str) -> LegendEntry {
-    LegendEntry {
-        label: label.into(),
-        color: "steelblue".into(),
-        shape: LegendShape::Rect,
-        dasharray: None,
-    }
+    LegendEntry::new(label, "steelblue", LegendShape::Rect)
 }
 
 const LONG_TITLE: &str = "Experimental cohorts (2024 pilot study)";

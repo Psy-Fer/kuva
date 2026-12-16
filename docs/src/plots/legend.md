@@ -79,12 +79,9 @@ let scene = Figure::new(1, 2)
 use kuva::prelude::*;
 
 let entries = vec![
-    LegendEntry { label: "Treatment".into(), color: "#4477AA".into(),
-                  shape: LegendShape::Rect, dasharray: None },
-    LegendEntry { label: "Control".into(),   color: "#EE6677".into(),
-                  shape: LegendShape::Rect, dasharray: None },
-    LegendEntry { label: "Baseline".into(),  color: "#CCBB44".into(),
-                  shape: LegendShape::Line, dasharray: None },
+    LegendEntry::new("Treatment", "#4477AA", LegendShape::Rect),
+    LegendEntry::new("Control", "#EE6677", LegendShape::Rect),
+    LegendEntry::new("Baseline", "#CCBB44", LegendShape::Line),
 ];
 
 let lp = LegendPlot::from_entries(entries)

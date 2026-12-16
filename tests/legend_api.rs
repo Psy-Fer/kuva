@@ -28,18 +28,8 @@ fn test_manual_entries_override() {
 
     // Supply entries in reverse order: Beta first, Alpha second.
     let entries = vec![
-        LegendEntry {
-            label: "Beta".into(),
-            color: "tomato".into(),
-            shape: LegendShape::Line,
-            dasharray: None,
-        },
-        LegendEntry {
-            label: "Alpha".into(),
-            color: "steelblue".into(),
-            shape: LegendShape::Circle,
-            dasharray: None,
-        },
+        LegendEntry::new("Beta", "tomato", LegendShape::Line),
+        LegendEntry::new("Alpha", "steelblue", LegendShape::Circle),
     ];
 
     let layout = Layout::auto_from_plots(&plots).with_legend_entries(entries);
@@ -64,12 +54,11 @@ fn test_manual_entries_bypasses_auto() {
 
     let plots = vec![Plot::Scatter(scatter)];
 
-    let entries = vec![LegendEntry {
-        label: "manual-label".into(),
-        color: "steelblue".into(),
-        shape: LegendShape::Circle,
-        dasharray: None,
-    }];
+    let entries = vec![LegendEntry::new(
+        "manual-label",
+        "steelblue",
+        LegendShape::Circle,
+    )];
 
     let layout = Layout::auto_from_plots(&plots).with_legend_entries(entries);
     let out = svg(plots, layout);
@@ -112,12 +101,11 @@ fn test_legend_at_no_margin() {
             .with_color("steelblue")
             .with_legend("My label"),
     )];
-    let entries = vec![LegendEntry {
-        label: "My label".into(),
-        color: "steelblue".into(),
-        shape: LegendShape::Circle,
-        dasharray: None,
-    }];
+    let entries = vec![LegendEntry::new(
+        "My label",
+        "steelblue",
+        LegendShape::Circle,
+    )];
     let layout = Layout::auto_from_plots(&plots)
         .with_legend_entries(entries)
         .with_legend_at(50.0, 50.0);
@@ -269,12 +257,11 @@ fn inside_left_legend_clears_tick_labels() {
         )]
     };
 
-    let entries = vec![LegendEntry {
-        label: "Series A".into(),
-        color: "steelblue".into(),
-        shape: LegendShape::Circle,
-        dasharray: None,
-    }];
+    let entries = vec![LegendEntry::new(
+        "Series A",
+        "steelblue",
+        LegendShape::Circle,
+    )];
 
     for (pos, name) in [
         (LegendPosition::InsideTopLeft, "top_left"),
@@ -374,25 +361,10 @@ fn test_legend_groups() {
     let plots = vec![Plot::Scatter(scatter)];
 
     let group_a = vec![
-        LegendEntry {
-            label: "Apple".into(),
-            color: "red".into(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        },
-        LegendEntry {
-            label: "Apricot".into(),
-            color: "orange".into(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        },
+        LegendEntry::new("Apple", "red", LegendShape::Rect),
+        LegendEntry::new("Apricot", "orange", LegendShape::Rect),
     ];
-    let group_b = vec![LegendEntry {
-        label: "Banana".into(),
-        color: "yellow".into(),
-        shape: LegendShape::Circle,
-        dasharray: None,
-    }];
+    let group_b = vec![LegendEntry::new("Banana", "yellow", LegendShape::Circle)];
 
     let layout = Layout::auto_from_plots(&plots)
         .with_legend_group("Fruits A", group_a)
@@ -571,12 +543,7 @@ fn preset_scatter() -> Vec<Plot> {
 }
 
 fn preset_entries() -> Vec<LegendEntry> {
-    vec![LegendEntry {
-        label: "Series A".into(),
-        color: "steelblue".into(),
-        shape: LegendShape::Rect,
-        dasharray: None,
-    }]
+    vec![LegendEntry::new("Series A", "steelblue", LegendShape::Rect)]
 }
 
 fn preset_base_layout(plots: &[Plot]) -> Layout {
@@ -934,18 +901,8 @@ fn twin_y_svg(pos: LegendPosition) -> String {
             .with_color("tomato"),
     )];
     let entries = vec![
-        LegendEntry {
-            label: "Primary".into(),
-            color: "steelblue".into(),
-            shape: LegendShape::Circle,
-            dasharray: None,
-        },
-        LegendEntry {
-            label: "Secondary".into(),
-            color: "tomato".into(),
-            shape: LegendShape::Circle,
-            dasharray: None,
-        },
+        LegendEntry::new("Primary", "steelblue", LegendShape::Circle),
+        LegendEntry::new("Secondary", "tomato", LegendShape::Circle),
     ];
     let layout = Layout::new((0.0, 4.0), (0.0, 5.0))
         .with_title("Twin-Y Legend Test")

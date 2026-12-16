@@ -321,12 +321,7 @@ fn per_row_col_sizing() {
         ("Baseline", "#333333"),
     ]
     .iter()
-    .map(|&(label, color)| LegendEntry {
-        label: label.into(),
-        color: color.into(),
-        shape: LegendShape::Circle,
-        dasharray: None,
-    })
+    .map(|&(label, color)| LegendEntry::new(label, color, LegendShape::Circle))
     .collect();
 
     // cell indices for a 3×2 grid:

@@ -21,11 +21,12 @@ fn palette() -> Vec<&'static str> {
 fn make_entries(n: usize, label_prefix: &str) -> Vec<LegendEntry> {
     let pal = palette();
     (0..n)
-        .map(|i| LegendEntry {
-            label: format!("{} {}", label_prefix, i + 1),
-            color: pal[i % pal.len()].to_string(),
-            shape: LegendShape::Rect,
-            dasharray: None,
+        .map(|i| {
+            LegendEntry::new(
+                format!("{} {}", label_prefix, i + 1),
+                pal[i % pal.len()].to_string(),
+                LegendShape::Rect,
+            )
         })
         .collect()
 }
@@ -75,11 +76,12 @@ fn test_legend_columns_many_entries() {
 fn test_legend_columns_long_labels() {
     let pal = palette();
     let entries: Vec<LegendEntry> = (0..20)
-        .map(|i| LegendEntry {
-            label: format!("Long motif label number {:02}", i + 1),
-            color: pal[i % pal.len()].to_string(),
-            shape: LegendShape::Rect,
-            dasharray: None,
+        .map(|i| {
+            LegendEntry::new(
+                format!("Long motif label number {:02}", i + 1),
+                pal[i % pal.len()].to_string(),
+                LegendShape::Rect,
+            )
         })
         .collect();
     let (plots, _) = make_brick_with_entries(0);

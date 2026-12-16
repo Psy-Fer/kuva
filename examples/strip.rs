@@ -266,11 +266,8 @@ fn point_colors() {
     // Manual legend — one circle swatch per motif
     let legend_entries: Vec<LegendEntry> = motifs
         .iter()
-        .map(|&(label, color, _, _)| LegendEntry {
-            label: label.to_string(),
-            color: color.to_string(),
-            shape: LegendShape::Circle,
-            dasharray: None,
+        .map(|&(label, color, _, _)| {
+            LegendEntry::new(label.to_string(), color.to_string(), LegendShape::Circle)
         })
         .collect();
 

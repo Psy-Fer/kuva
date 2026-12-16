@@ -634,18 +634,8 @@ fn figure_shared_legend_bottom() {
 fn figure_shared_legend_manual_entries() {
     // Provide custom legend entries manually
     let manual_entries = vec![
-        LegendEntry {
-            label: "Custom 1".into(),
-            color: "orange".into(),
-            shape: LegendShape::Circle,
-            dasharray: None,
-        },
-        LegendEntry {
-            label: "Custom 2".into(),
-            color: "purple".into(),
-            shape: LegendShape::Line,
-            dasharray: None,
-        },
+        LegendEntry::new("Custom 1", "orange", LegendShape::Circle),
+        LegendEntry::new("Custom 2", "purple", LegendShape::Line),
     ];
 
     let figure = Figure::new(1, 2)
@@ -1099,12 +1089,7 @@ fn make_legend_entries(labels: &[&str], colors: &[&str]) -> Vec<LegendEntry> {
     labels
         .iter()
         .zip(colors.iter())
-        .map(|(&label, &color)| LegendEntry {
-            label: label.into(),
-            color: color.into(),
-            shape: LegendShape::Circle,
-            dasharray: None,
-        })
+        .map(|(&label, &color)| LegendEntry::new(label, color, LegendShape::Circle))
         .collect()
 }
 
@@ -1349,12 +1334,7 @@ fn figure_legend_plot_fits_short_cell() {
     let entries: Vec<LegendEntry> = labels
         .iter()
         .zip(colors.iter())
-        .map(|(l, c)| LegendEntry {
-            label: l.clone(),
-            color: (*c).into(),
-            shape: LegendShape::Circle,
-            dasharray: None,
-        })
+        .map(|(l, c)| LegendEntry::new(l.clone(), *c, LegendShape::Circle))
         .collect();
 
     // Data panel: one scatter series per color so the plot area is non-empty.
@@ -1408,12 +1388,7 @@ fn figure_legend_plot_single_col_when_tall_enough() {
     let entries: Vec<LegendEntry> = labels
         .iter()
         .zip(colors.iter())
-        .map(|(&l, &c)| LegendEntry {
-            label: l.into(),
-            color: c.into(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        })
+        .map(|(&l, &c)| LegendEntry::new(l, c, LegendShape::Rect))
         .collect();
 
     // No .with_legend() — the LegendPlot row carries the labels.

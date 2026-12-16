@@ -8,6 +8,46 @@ pub struct LegendEntry {
     pub color: String,
     pub shape: LegendShape, // useful for scatter vs line
     pub dasharray: Option<String>,
+    /// Outline drawn around a `Line` swatch: colour and width added on each side, as
+    /// set by [`LinePlot::with_outline`](crate::plot::LinePlot::with_outline).
+    /// `None` for no outline.
+    pub outline: Option<(String, f64)>,
+}
+
+impl LegendEntry {
+    /// An entry with a label, a colour and a swatch shape, no dash pattern and no outline.
+    ///
+    /// ```rust,no_run
+    /// use kuva::plot::legend::{LegendEntry, LegendShape};
+    ///
+    /// let entries = vec![
+    ///     LegendEntry::new("Control", "steelblue", LegendShape::Rect),
+    ///     LegendEntry::new("Fit", "black", LegendShape::Line).with_dasharray("4 2"),
+    /// ];
+    /// ```
+    pub fn new(label: impl Into<String>, color: impl Into<String>, shape: LegendShape) -> Self {
+        Self {
+            label: label.into(),
+            color: color.into(),
+            shape,
+            dasharray: None,
+            outline: None,
+        }
+    }
+
+    /// Dash pattern for a `Line` swatch, in SVG `stroke-dasharray` form (`"4 2"`).
+    pub fn with_dasharray(mut self, dasharray: impl Into<String>) -> Self {
+        self.dasharray = Some(dasharray.into());
+        self
+    }
+
+    /// Outline around a `Line` swatch: `color`, sticking out `width` pixels on each side,
+    /// matching [`LinePlot::with_outline`](crate::plot::LinePlot::with_outline). A `width`
+    /// that isn't positive and finite removes the outline.
+    pub fn with_outline(mut self, color: impl Into<String>, width: f64) -> Self {
+        self.outline = (width.is_finite() && width > 0.0).then(|| (color.into(), width));
+        self
+    }
 }
 
 #[derive(Clone, Copy)]

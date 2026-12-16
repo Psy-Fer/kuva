@@ -95,12 +95,11 @@ fn legend_plot_with_zero_columns_or_entries_renders() {
     let lp = || {
         let mut lp = LegendPlot::new();
         for i in 0..5 {
-            lp = lp.with_entry(LegendEntry {
-                label: format!("entry {i}"),
-                color: "red".into(),
-                shape: LegendShape::Rect,
-                dasharray: None,
-            });
+            lp = lp.with_entry(LegendEntry::new(
+                format!("entry {i}"),
+                "red",
+                LegendShape::Rect,
+            ));
         }
         lp
     };

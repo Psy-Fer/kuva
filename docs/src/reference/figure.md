@@ -162,8 +162,8 @@ To supply manual legend entries instead of auto-collecting:
 use kuva::plot::{LegendEntry, LegendShape};
 
 figure.with_shared_legend_entries(vec![
-    LegendEntry { label: "Control".into(), color: "steelblue".into(), shape: LegendShape::Rect },
-    LegendEntry { label: "Treatment".into(), color: "crimson".into(), shape: LegendShape::Rect },
+    LegendEntry::new("Control", "steelblue", LegendShape::Rect),
+    LegendEntry::new("Treatment", "crimson", LegendShape::Rect),
 ])
 ```
 

@@ -233,32 +233,12 @@ fn legend_groups() {
     }
 
     let ctrl_entries = vec![
-        LegendEntry {
-            label: "Control-A".into(),
-            color: "steelblue".into(),
-            shape: LegendShape::Circle,
-            dasharray: None,
-        },
-        LegendEntry {
-            label: "Control-B".into(),
-            color: "#4e9fd4".into(),
-            shape: LegendShape::Circle,
-            dasharray: None,
-        },
+        LegendEntry::new("Control-A", "steelblue", LegendShape::Circle),
+        LegendEntry::new("Control-B", "#4e9fd4", LegendShape::Circle),
     ];
     let trt_entries = vec![
-        LegendEntry {
-            label: "Treatment-A".into(),
-            color: "tomato".into(),
-            shape: LegendShape::Circle,
-            dasharray: None,
-        },
-        LegendEntry {
-            label: "Treatment-B".into(),
-            color: "#e06060".into(),
-            shape: LegendShape::Circle,
-            dasharray: None,
-        },
+        LegendEntry::new("Treatment-A", "tomato", LegendShape::Circle),
+        LegendEntry::new("Treatment-B", "#e06060", LegendShape::Circle),
     ];
 
     let layout = Layout::auto_from_plots(&plots)
@@ -338,12 +318,7 @@ fn manual_entries() {
 
     let entries: Vec<LegendEntry> = series
         .iter()
-        .map(|(label, color, shape, _)| LegendEntry {
-            label: (*label).into(),
-            color: (*color).into(),
-            shape: *shape,
-            dasharray: None,
-        })
+        .map(|(label, color, shape, _)| LegendEntry::new(*label, *color, *shape))
         .collect();
 
     let layout = Layout::auto_from_plots(&plots)

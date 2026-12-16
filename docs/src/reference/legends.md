@@ -250,12 +250,12 @@ use kuva::prelude::*;
 use kuva::plot::legend::{LegendEntry, LegendShape, LegendGroup};
 
 let ctrl_entries = vec![
-    LegendEntry { label: "Control-A".into(),   color: "steelblue".into(), shape: LegendShape::Circle, dasharray: None },
-    LegendEntry { label: "Control-B".into(),   color: "#4e9fd4".into(),   shape: LegendShape::Circle, dasharray: None },
+    LegendEntry::new("Control-A", "steelblue", LegendShape::Circle),
+    LegendEntry::new("Control-B", "#4e9fd4", LegendShape::Circle),
 ];
 let trt_entries = vec![
-    LegendEntry { label: "Treatment-A".into(), color: "tomato".into(),    shape: LegendShape::Circle, dasharray: None },
-    LegendEntry { label: "Treatment-B".into(), color: "#e06060".into(),   shape: LegendShape::Circle, dasharray: None },
+    LegendEntry::new("Treatment-A", "tomato", LegendShape::Circle),
+    LegendEntry::new("Treatment-B", "#e06060", LegendShape::Circle),
 ];
 
 let layout = Layout::auto_from_plots(&plots)
@@ -288,14 +288,16 @@ use kuva::prelude::*;
 use kuva::plot::legend::{LegendEntry, LegendShape};
 
 let entries = vec![
-    LegendEntry { label: "Healthy".into(),  color: "steelblue".into(), shape: LegendShape::Circle, dasharray: None },
-    LegendEntry { label: "At risk".into(),  color: "orange".into(),    shape: LegendShape::Rect,   dasharray: None },
-    LegendEntry { label: "Diseased".into(), color: "crimson".into(),   shape: LegendShape::Line,   dasharray: None },
+    LegendEntry::new("Healthy", "steelblue", LegendShape::Circle),
+    LegendEntry::new("At risk", "orange", LegendShape::Rect),
+    LegendEntry::new("Diseased", "crimson", LegendShape::Line),
 ];
 
 let layout = Layout::auto_from_plots(&plots)
     .with_legend_entries(entries);
 ```
+
+`LegendEntry::new(label, color, shape)` makes an entry with a plain swatch. `.with_dasharray("4 2")` gives a `Line` swatch a dash pattern, and `.with_outline(color, width)` draws an outline around it, as `LinePlot::with_outline` does for the line itself.
 
 <img src="../assets/legends/manual_entries.svg" alt="Legend with manual entries using mixed swatch shapes" width="560">
 
@@ -342,10 +344,10 @@ let scene = Figure::new(1, 2)
 use kuva::plot::legend::{LegendEntry, LegendShape};
 
 figure.with_shared_legend_entries(vec![
-    LegendEntry { label: "SNVs".into(),   color: "steelblue".into(),      shape: LegendShape::Circle, dasharray: None },
-    LegendEntry { label: "Indels".into(), color: "orange".into(),         shape: LegendShape::Circle, dasharray: None },
-    LegendEntry { label: "SVs".into(),    color: "mediumseagreen".into(), shape: LegendShape::Circle, dasharray: None },
-    LegendEntry { label: "CNVs".into(),   color: "tomato".into(),         shape: LegendShape::Circle, dasharray: None },
+    LegendEntry::new("SNVs", "steelblue", LegendShape::Circle),
+    LegendEntry::new("Indels", "orange", LegendShape::Circle),
+    LegendEntry::new("SVs", "mediumseagreen", LegendShape::Circle),
+    LegendEntry::new("CNVs", "tomato", LegendShape::Circle),
 ])
 ```
 

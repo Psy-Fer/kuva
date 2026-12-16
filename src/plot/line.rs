@@ -100,6 +100,9 @@ pub struct LinePlot {
     pub step: bool,
     pub fill: bool,
     pub fill_opacity: f64,
+    /// Outline (halo) drawn under the line: its colour and the width it adds on
+    /// each side, in pixels. See [`LinePlot::with_outline`].
+    pub outline: Option<(String, f64)>,
 }
 
 impl Default for LinePlot {
@@ -124,6 +127,7 @@ impl LinePlot {
             step: false,
             fill: false,
             fill_opacity: 0.3,
+            outline: None,
         }
     }
 
@@ -240,6 +244,28 @@ impl LinePlot {
     /// Set the stroke width in pixels (default `2.0`).
     pub fn with_stroke_width(mut self, width: f64) -> Self {
         self.stroke_width = width;
+        self
+    }
+
+    /// Draw an outline (a halo) around the line: a wider line in `color` drawn
+    /// underneath, sticking out `width` pixels on each side.
+    ///
+    /// This keeps a line readable over busy content such as a heatmap with its
+    /// values printed in the cells, or a dark line over dark data. A dashed line's
+    /// outline follows the same dashes. In black-and-white mode the outline colour
+    /// is turned to grey. A `width` that isn't positive and finite removes the
+    /// outline.
+    ///
+    /// ```rust,no_run
+    /// use kuva::plot::LinePlot;
+    ///
+    /// let path = LinePlot::new()
+    ///     .with_data(vec![(0.0, 0.0), (1.0, 1.0), (2.0, 1.0)])
+    ///     .with_color("black")
+    ///     .with_outline("white", 1.5);
+    /// ```
+    pub fn with_outline<S: Into<String>>(mut self, color: S, width: f64) -> Self {
+        self.outline = (width.is_finite() && width > 0.0).then(|| (color.into(), width));
         self
     }
 

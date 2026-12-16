@@ -17,12 +17,7 @@ const LIGHT_OUTLINE: &str = "#808080";
 const DARK_OUTLINE: &str = "#878787";
 
 fn entry(color: &str, shape: LegendShape) -> LegendEntry {
-    LegendEntry {
-        label: "Series".into(),
-        color: color.into(),
-        shape,
-        dasharray: None,
-    }
+    LegendEntry::new("Series", color, shape)
 }
 
 fn render(entries: Vec<LegendEntry>, theme: Theme, bw: bool) -> String {

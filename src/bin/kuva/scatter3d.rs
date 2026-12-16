@@ -209,6 +209,7 @@ pub fn run(args: Scatter3DArgs) -> Result<(), String> {
                 color: pal[i % pal.len()].to_string(),
                 shape: kuva::plot::legend::LegendShape::Circle,
                 dasharray: None,
+                outline: None,
             })
             .collect();
         if !entries.is_empty() {

@@ -678,24 +678,21 @@ fn main() {
 
     // 65: LegendPlot (standalone legend key, no paired data plot)
     let legend = LegendPlot::new()
-        .with_entry(LegendEntry {
-            label: "Alpha".to_string(),
-            color: "steelblue".to_string(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        })
-        .with_entry(LegendEntry {
-            label: "Beta".to_string(),
-            color: "tomato".to_string(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        })
-        .with_entry(LegendEntry {
-            label: "Gamma".to_string(),
-            color: "seagreen".to_string(),
-            shape: LegendShape::Rect,
-            dasharray: None,
-        });
+        .with_entry(LegendEntry::new(
+            "Alpha".to_string(),
+            "steelblue".to_string(),
+            LegendShape::Rect,
+        ))
+        .with_entry(LegendEntry::new(
+            "Beta".to_string(),
+            "tomato".to_string(),
+            LegendShape::Rect,
+        ))
+        .with_entry(LegendEntry::new(
+            "Gamma".to_string(),
+            "seagreen".to_string(),
+            LegendShape::Rect,
+        ));
 
     // ── Row 11: Quiver3D ─────────────────────────────────────────────────────
 

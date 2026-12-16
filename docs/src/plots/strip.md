@@ -267,11 +267,11 @@ let strip = StripPlot::new()
 
 // Per-point colors are not reflected in the auto-legend — supply entries manually.
 let legend_entries = vec![
-    LegendEntry { label: "ATTC".into(),  color: "tomato".into(),       shape: LegendShape::Circle, dasharray: None },
-    LegendEntry { label: "GCGC".into(),  color: "seagreen".into(),     shape: LegendShape::Circle, dasharray: None },
-    LegendEntry { label: "ATAT".into(),  color: "goldenrod".into(),    shape: LegendShape::Circle, dasharray: None },
-    LegendEntry { label: "CGCG".into(),  color: "mediumpurple".into(), shape: LegendShape::Circle, dasharray: None },
-    LegendEntry { label: "TTAGG".into(), color: "steelblue".into(),    shape: LegendShape::Circle, dasharray: None },
+    LegendEntry::new("ATTC", "tomato", LegendShape::Circle),
+    LegendEntry::new("GCGC", "seagreen", LegendShape::Circle),
+    LegendEntry::new("ATAT", "goldenrod", LegendShape::Circle),
+    LegendEntry::new("CGCG", "mediumpurple", LegendShape::Circle),
+    LegendEntry::new("TTAGG", "steelblue", LegendShape::Circle),
 ];
 
 let plots = vec![Plot::Strip(strip)];
