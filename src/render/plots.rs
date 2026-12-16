@@ -809,19 +809,17 @@ impl Plot {
 
                     let groups_iter = vp.groups.iter().chain(vp.split_groups.iter());
                     for group in groups_iter {
-                        if group.values.is_empty() {
+                        let vals = group.sorted_finite();
+                        let (Some(&g_min), Some(&g_max)) = (vals.first(), vals.last()) else {
                             continue;
-                        }
-                        let g_min = group.values.iter().cloned().fold(f64::INFINITY, f64::min);
-                        let g_max = group
-                            .values
-                            .iter()
-                            .cloned()
-                            .fold(f64::NEG_INFINITY, f64::max);
+                        };
                         let h = render_utils::usable_bandwidth(vp.bandwidth)
-                            .unwrap_or_else(|| render_utils::silverman_bandwidth(&group.values));
+                            .unwrap_or_else(|| render_utils::silverman_bandwidth(&vals));
                         data_min = data_min.min(g_min - 3.0 * h);
                         data_max = data_max.max(g_max + 3.0 * h);
+                    }
+                    if !data_min.is_finite() || !data_max.is_finite() {
+                        return None;
                     }
 
                     if vp.horizontal {

@@ -53,6 +53,10 @@ pub struct ViolinArgs {
     #[arg(long)]
     pub horizontal: bool,
 
+    /// Draw lines across each violin at these quantiles, e.g. 0.25,0.5,0.75.
+    #[arg(long, value_delimiter = ',', value_parser = parse_quantile, allow_hyphen_values = true)]
+    pub quantiles: Option<Vec<f64>>,
+
     #[command(flatten)]
     pub input: InputArgs,
 
@@ -62,6 +66,14 @@ pub struct ViolinArgs {
     pub axis: AxisArgs,
     #[command(flatten)]
     pub signif: SignifArgs,
+}
+
+/// Clap value parser for one `--quantiles` entry: a number from 0 to 1.
+fn parse_quantile(s: &str) -> Result<f64, String> {
+    match s.trim().parse::<f64>() {
+        Ok(q) if (0.0..=1.0).contains(&q) => Ok(q),
+        _ => Err(format!("'{s}' is not a quantile from 0 to 1")),
+    }
 }
 
 pub fn run(args: ViolinArgs) -> Result<(), String> {
@@ -100,6 +112,9 @@ pub fn run(args: ViolinArgs) -> Result<(), String> {
             plot = plot.with_swarm_overlay();
         } else if args.overlay_points {
             plot = plot.with_strip(0.3);
+        }
+        if let Some(ref q) = args.quantiles {
+            plot = plot.with_quantiles(q.iter().copied());
         }
         if args.horizontal {
             plot = plot.with_horizontal(true);
@@ -172,6 +187,9 @@ pub fn run(args: ViolinArgs) -> Result<(), String> {
         plot = plot.with_strip(0.3);
     }
 
+    if let Some(ref q) = args.quantiles {
+        plot = plot.with_quantiles(q.iter().copied());
+    }
     if args.horizontal {
         plot = plot.with_horizontal(true);
     }

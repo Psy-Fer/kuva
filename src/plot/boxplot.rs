@@ -76,24 +76,12 @@ impl BoxGroup {
     /// The group's finite values, sorted. NaN and infinite values are left out of
     /// the box statistics.
     pub fn sorted_finite(&self) -> Vec<f64> {
-        let mut v: Vec<f64> = self
-            .values
-            .iter()
-            .copied()
-            .filter(|v| v.is_finite())
-            .collect();
-        v.sort_by(f64::total_cmp);
-        v
+        crate::plot::finite_sorted(&self.values)
     }
 
     /// Mean of the group's finite values, or `None` if it has none.
     pub fn mean(&self) -> Option<f64> {
-        let (sum, n) = self
-            .values
-            .iter()
-            .filter(|v| v.is_finite())
-            .fold((0.0, 0usize), |(s, n), v| (s + v, n + 1));
-        (n > 0).then(|| sum / n as f64)
+        crate::plot::finite_mean(&self.values)
     }
 }
 

@@ -311,3 +311,161 @@ fn test_violin_split_missing_pair_skips_gracefully() {
 
     assert!(svg.contains("<svg"));
 }
+
+/// `(x1, y1, x2, y2, dashed)` of every `<line>` stroked in `stroke`.
+fn lines_in(svg: &str, stroke: &str) -> Vec<(f64, f64, f64, f64, bool)> {
+    svg.split("<line ")
+        .skip(1)
+        .map(|l| l.split("/>").next().unwrap_or(""))
+        .filter(|l| l.contains(&format!("stroke=\"{stroke}\"")))
+        .filter_map(|l| {
+            let a = |n: &str| -> Option<f64> {
+                l.split(&format!("{n}=\""))
+                    .nth(1)?
+                    .split('"')
+                    .next()?
+                    .parse()
+                    .ok()
+            };
+            Some((
+                a("x1")?,
+                a("y1")?,
+                a("x2")?,
+                a("y2")?,
+                l.contains("stroke-dasharray"),
+            ))
+        })
+        .collect()
+}
+
+/// Set A: `with_quantiles` draws a line across the violin at each quantile of the
+/// finite values: the median solid, the others dashed, in white on the default
+/// black fill.
+#[test]
+fn violin_quantile_lines() {
+    use kuva::render::layout::ComputedLayout;
+    // Finite values 1..=9: quartiles 3, 5, 7. NaN and infinity are left out.
+    let mut values: Vec<f64> = (1..=9).map(|v| v as f64).collect();
+    values.extend([f64::NAN, f64::INFINITY]);
+    for horizontal in [false, true] {
+        let make = || {
+            ViolinPlot::new()
+                .with_group("a", values.clone())
+                .with_horizontal(horizontal)
+        };
+        let plots = vec![Plot::Violin(
+            make().with_quantiles([0.25, 0.5, 0.75, 1.5, -0.1]),
+        )];
+        let layout = Layout::auto_from_plots(&plots);
+        let computed = ComputedLayout::from_layout(&layout);
+        let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
+        if !horizontal {
+            common::write_test_output("test_outputs/violin_quantiles.svg", &svg).unwrap();
+        }
+        let mut lines = lines_in(&svg, "#ffffff");
+        assert_eq!(lines.len(), 3, "out-of-range quantiles dropped: {lines:?}");
+        let at = |l: &(f64, f64, f64, f64, bool)| if horizontal { l.0 } else { l.1 };
+        lines.sort_by(|a, b| at(a).total_cmp(&at(b)));
+        if !horizontal {
+            lines.reverse(); // pixel y grows downward
+        }
+        let centre = if horizontal {
+            computed.map_y(1.0)
+        } else {
+            computed.map_x(1.0)
+        };
+        for (line, (value, dashed)) in lines.iter().zip([(3.0, true), (5.0, false), (7.0, true)]) {
+            let (want, along, a, b) = if horizontal {
+                (computed.map_x(value), line.0, line.1, line.3)
+            } else {
+                (computed.map_y(value), line.1, line.0, line.2)
+            };
+            assert!(
+                (along - want).abs() < 0.02,
+                "line at {along}, want {want} ({value})"
+            );
+            assert_eq!(line.4, dashed, "{value}: median solid, others dashed");
+            // Symmetric about the violin's centre line, and of some width.
+            assert!(((a + b) / 2.0 - centre).abs() < 0.02, "{line:?}");
+            assert!((a - b).abs() > 5.0, "{line:?}");
+        }
+
+        let plain = vec![Plot::Violin(make())];
+        let layout = Layout::auto_from_plots(&plain);
+        let svg = SvgBackend.render_scene(&render_multiple(plain, layout));
+        assert!(lines_in(&svg, "#ffffff").is_empty(), "no lines by default");
+    }
+}
+
+/// A pale fill gets black lines; a split violin gets lines on each half only.
+#[test]
+fn violin_quantile_lines_colour_and_split() {
+    let values: Vec<f64> = (1..=9).map(|v| v as f64).collect();
+    let render = |v: ViolinPlot| {
+        let plots = vec![Plot::Violin(v)];
+        let layout = Layout::auto_from_plots(&plots);
+        SvgBackend.render_scene(&render_multiple(plots, layout))
+    };
+    let pale = render(
+        ViolinPlot::new()
+            .with_group("a", values.clone())
+            .with_color("#f0f0f0")
+            .with_quantiles([0.5]),
+    );
+    let pale_plain = render(
+        ViolinPlot::new()
+            .with_group("a", values.clone())
+            .with_color("#f0f0f0"),
+    );
+    // Axes and ticks are black too, so count the extra black lines.
+    assert_eq!(
+        lines_in(&pale, "#000000").len(),
+        lines_in(&pale_plain, "#000000").len() + 1
+    );
+
+    let split = render(
+        ViolinPlot::new()
+            .with_group("a", values.clone())
+            .with_color("#000000")
+            .with_split(true)
+            .with_split_group(values.iter().map(|v| v + 2.0).collect::<Vec<_>>())
+            .with_split_color("#f0f0f0")
+            .with_quantiles([0.25, 0.5, 0.75]),
+    );
+    common::write_test_output("test_outputs/violin_quantiles_split.svg", &split).unwrap();
+    let left = lines_in(&split, "#ffffff");
+    assert_eq!(left.len(), 3, "{split}");
+    let centre = left[0].2;
+    // The right half's black lines: the ones starting at the centre (axes don't).
+    let right: Vec<_> = lines_in(&split, "#000000")
+        .into_iter()
+        .filter(|l| (l.0 - centre).abs() < 0.02 && (l.1 - l.3).abs() < 1e-9)
+        .collect();
+    assert_eq!(right.len(), 3, "{split}");
+    // Every left line ends at the shared centre line and every right line starts there.
+    assert!(left.iter().all(|l| (l.2 - centre).abs() < 0.02 && l.0 < l.2));
+    assert!(right.iter().all(|l| l.0 < l.2));
+    // Two dashed quartile lines and a solid median on each half.
+    for half in [&left, &right] {
+        assert_eq!(half.iter().filter(|l| l.4).count(), 2);
+    }
+    // Medians 5 and 7: different heights.
+    let median = |h: &Vec<(f64, f64, f64, f64, bool)>| h.iter().find(|l| !l.4).unwrap().1;
+    assert!((median(&left) - median(&right)).abs() > 1.0);
+}
+
+/// NaN and infinite values are left out of the density curve and the range.
+#[test]
+fn violin_ignores_non_finite_values() {
+    let clean: Vec<f64> = (1..=9).map(|v| v as f64).collect();
+    let mut dirty = clean.clone();
+    dirty.extend([f64::NAN, f64::INFINITY, f64::NEG_INFINITY]);
+    let render = |v: Vec<f64>| {
+        let plots = vec![Plot::Violin(ViolinPlot::new().with_group("a", v))];
+        let layout = Layout::auto_from_plots(&plots);
+        SvgBackend.render_scene(&render_multiple(plots, layout))
+    };
+    assert_eq!(render(clean), render(dirty));
+    let only_nan = Plot::Violin(ViolinPlot::new().with_group("a", vec![f64::NAN]));
+    assert_eq!(only_nan.bounds(), None);
+}

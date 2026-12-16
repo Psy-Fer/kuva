@@ -207,6 +207,8 @@ pub fn all_cases() -> Vec<(&'static str, Vec<&'static str>)> {
                 "--overlay-swarm",
                 "--group-colors",
                 "steelblue,tomato,seagreen,goldenrod,mediumpurple",
+                "--quantiles",
+                "0.25,0.5,0.75",
             ],
         ),
         (

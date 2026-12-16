@@ -521,6 +521,35 @@ fn box_var_width_flag() {
     );
 }
 
+/// Set A: `--quantiles` draws a dashed or solid line per quantile; bad entries are refused.
+#[test]
+fn violin_quantiles_flag() {
+    let run = |extra: &[&str]| {
+        let path = data("samples.tsv");
+        let mut args = vec![
+            "violin",
+            &path,
+            "--group-col",
+            "group",
+            "--value-col",
+            "expression",
+        ];
+        args.extend_from_slice(extra);
+        run_with_file(&args)
+    };
+    let (plain, _, _) = run(&[]);
+    let (with, stderr, code) = run(&["--quantiles", "0.25,0.5,0.75"]);
+    assert_eq!(code, 0, "{stderr}");
+    // Five groups, two dashed quartile lines each.
+    let dashed = |s: &str| s.matches("stroke-dasharray=\"4 2\"").count();
+    assert_eq!(dashed(&with) - dashed(&plain), 10);
+    for bad in ["1.5", "x", "-0.1"] {
+        let (_, stderr, code) = run(&["--quantiles", bad]);
+        assert_ne!(code, 0, "{bad} accepted");
+        assert!(stderr.contains("quantiles"), "{bad}: {stderr}");
+    }
+}
+
 #[test]
 fn test_violin_svg() {
     let (stdout, stderr, code) = run_with_file(&[

@@ -2959,13 +2959,88 @@ fn build_half_violin_path(
     path_data
 }
 
+/// Density of a sampled KDE curve (`(value, density)`, ascending values) at `v`, by
+/// linear interpolation; 0 outside the sampled range.
+fn kde_density_at(kde: &[(f64, f64)], v: f64) -> f64 {
+    let k = kde.partition_point(|(x, _)| *x < v);
+    match (k.checked_sub(1).and_then(|j| kde.get(j)), kde.get(k)) {
+        (Some(&(x0, d0)), Some(&(x1, d1))) if x1 > x0 => d0 + (d1 - d0) * (v - x0) / (x1 - x0),
+        (_, Some(&(x1, d1))) if x1 == v => d1,
+        _ => 0.0,
+    }
+}
+
+/// Colour for lines drawn inside a violin (quantiles, mean, inner box): black or white,
+/// whichever contrasts more with the fill actually drawn, or the theme's violin border
+/// colour when the fill can't be parsed.
+fn violin_inner_color(computed: &ComputedLayout, bw_idx: usize, color: &str) -> Color {
+    match drawn_fill(computed, bw_idx, color).to_rgb() {
+        Some(rgb) => Color::contrasting_text_color(rgb),
+        None => Color::from(&computed.theme.violin_border),
+    }
+}
+
+/// Lines across one violin, each at a data value and as wide as the violin there.
+/// `sides` is `(-1.0, 1.0)` for a whole violin, or `(-1.0, 0.0)` / `(0.0, 1.0)` for the
+/// first / second half of a split violin. Each line is `(value, dasharray)`.
+#[allow(clippy::too_many_arguments)]
+fn draw_violin_value_lines(
+    scene: &mut Scene,
+    computed: &ComputedLayout,
+    kde: &[(f64, f64)],
+    pivot_px: f64,
+    scale: f64,
+    sides: (f64, f64),
+    horizontal: bool,
+    lines: &[(f64, Option<String>)],
+    stroke: &Color,
+) {
+    for (v, dash) in lines {
+        let half = kde_density_at(kde, *v) * scale;
+        let (a, b) = (pivot_px + sides.0 * half, pivot_px + sides.1 * half);
+        let (x1, y1, x2, y2) = if horizontal {
+            let x = computed.map_x(*v);
+            (x, a, x, b)
+        } else {
+            let y = computed.map_y(*v);
+            (a, y, b, y)
+        };
+        scene.add(Primitive::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            stroke: stroke.clone(),
+            stroke_width: 1.0,
+            stroke_dasharray: dash.clone(),
+        });
+    }
+}
+
+/// The quantile lines of `values` for [`ViolinPlot::with_quantiles`]: the median solid,
+/// the rest dashed.
+fn violin_quantile_lines(quantiles: &[f64], values: &[f64]) -> Vec<(f64, Option<String>)> {
+    let sorted = crate::plot::finite_sorted(values);
+    if sorted.is_empty() {
+        return Vec::new();
+    }
+    quantiles
+        .iter()
+        .map(|&q| {
+            let dash = ((q - 0.5).abs() > 1e-9).then(|| "4 2".to_string());
+            (percentile(&sorted, q * 100.0), dash)
+        })
+        .collect()
+}
+
 fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout) {
     let theme = &computed.theme;
     warn_kde_samples(scene, "violin kde_samples", violin.kde_samples);
 
     if violin.split {
         for (i, group) in violin.groups.iter().enumerate() {
-            if group.values.is_empty() {
+            let finite = group.sorted_finite();
+            if finite.is_empty() {
                 continue;
             }
             let color = violin
@@ -2974,8 +3049,8 @@ fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout)
                 .and_then(|c| c.get(i).map(|s| s.as_str()))
                 .unwrap_or(&violin.color);
             let h = render_utils::usable_bandwidth(violin.bandwidth)
-                .unwrap_or_else(|| render_utils::silverman_bandwidth(&group.values));
-            let kde = render_utils::simple_kde(&group.values, h, violin.kde_samples);
+                .unwrap_or_else(|| render_utils::silverman_bandwidth(&finite));
+            let kde = render_utils::simple_kde(&finite, h, violin.kde_samples);
             if kde.is_empty() {
                 continue;
             }
@@ -3007,9 +3082,21 @@ fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout)
                 None,
                 None,
             );
+            draw_violin_value_lines(
+                scene,
+                computed,
+                &kde,
+                pivot_px,
+                scale,
+                (-1.0, 0.0),
+                violin.horizontal,
+                &violin_quantile_lines(&violin.quantiles, &group.values),
+                &violin_inner_color(computed, i * 2, color),
+            );
 
             if let Some(split_group) = violin.split_groups.get(i) {
-                if split_group.values.is_empty() {
+                let finite2 = split_group.sorted_finite();
+                if finite2.is_empty() {
                     continue;
                 }
                 let split_color = violin
@@ -3018,8 +3105,8 @@ fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout)
                     .and_then(|c| c.get(i).map(|s| s.as_str()))
                     .unwrap_or(&violin.split_color);
                 let h2 = render_utils::usable_bandwidth(violin.bandwidth)
-                    .unwrap_or_else(|| render_utils::silverman_bandwidth(&split_group.values));
-                let kde2 = render_utils::simple_kde(&split_group.values, h2, violin.kde_samples);
+                    .unwrap_or_else(|| render_utils::silverman_bandwidth(&finite2));
+                let kde2 = render_utils::simple_kde(&finite2, h2, violin.kde_samples);
                 if kde2.is_empty() {
                     continue;
                 }
@@ -3053,13 +3140,25 @@ fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout)
                     None,
                     None,
                 );
+                draw_violin_value_lines(
+                    scene,
+                    computed,
+                    &kde2,
+                    pivot_px,
+                    scale2,
+                    (0.0, 1.0),
+                    violin.horizontal,
+                    &violin_quantile_lines(&violin.quantiles, &split_group.values),
+                    &violin_inner_color(computed, i * 2 + 1, split_color),
+                );
             }
         }
         return;
     }
 
     for (i, group) in violin.groups.iter().enumerate() {
-        if group.values.is_empty() {
+        let finite = group.sorted_finite();
+        if finite.is_empty() {
             continue;
         }
         let color = violin
@@ -3069,8 +3168,8 @@ fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout)
             .unwrap_or(&violin.color);
         // Compute KDE with auto or manual bandwidth
         let h = render_utils::usable_bandwidth(violin.bandwidth)
-            .unwrap_or_else(|| render_utils::silverman_bandwidth(&group.values));
-        let kde = render_utils::simple_kde(&group.values, h, violin.kde_samples);
+            .unwrap_or_else(|| render_utils::silverman_bandwidth(&finite));
+        let kde = render_utils::simple_kde(&finite, h, violin.kde_samples);
         if kde.is_empty() {
             continue;
         }
@@ -3152,6 +3251,31 @@ fn add_violin(violin: &ViolinPlot, scene: &mut Scene, computed: &ComputedLayout)
             0.5,
             None,
             None,
+        );
+
+        let (pivot_px, scale) = if violin.horizontal {
+            let slot_py = (computed.map_y(2.0) - computed.map_y(1.0)).abs();
+            (
+                computed.map_y((i + 1) as f64),
+                violin.width * slot_py / 2.0 / max_density,
+            )
+        } else {
+            let slot_px = (computed.map_x(2.0) - computed.map_x(1.0)).abs();
+            (
+                computed.map_x((i + 1) as f64),
+                violin.width * slot_px / 2.0 / max_density,
+            )
+        };
+        draw_violin_value_lines(
+            scene,
+            computed,
+            &kde,
+            pivot_px,
+            scale,
+            (-1.0, 1.0),
+            violin.horizontal,
+            &violin_quantile_lines(&violin.quantiles, &group.values),
+            &violin_inner_color(computed, i, color),
         );
     }
 

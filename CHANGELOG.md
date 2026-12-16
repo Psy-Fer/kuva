@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Heatmaps on log axes, and cell edges** ([#141](https://github.com/Psy-Fer/kuva/issues/141)). On a log axis, a heatmap's rows (or columns) are spread evenly in log units across `with_y_range` (`with_x_range`), so each has the same height on screen and a spectrogram can use a log frequency axis. `Heatmap::with_y_edges(edges)` / `with_x_edges(edges)` give explicit cell edges (`rows + 1` / `cols + 1` values, like matplotlib's `pcolormesh`) for uneven cells, such as linear FFT bins on a log axis. See *Plots → Heatmap → Log axes and cell edges*.
 - **Choose the tick values** ([#137](https://github.com/Psy-Fer/kuva/issues/137)). `Layout::with_x_tick_values(values)` / `with_y_tick_values(values)` (CLI `--x-tick-values` / `--y-tick-values`) put the major ticks exactly at the given values, like matplotlib's `set_xticks`; values outside the axis range, or not positive on a log axis, are skipped. A log axis past three decades is otherwise ticked at powers of ten only, so an audio spectrum can now be labelled 20, 50, 100, 200, ... 20000. On a log axis with chosen ticks, minor ticks still mark 2 to 9 in each decade. See *Reference → Layout → Choosing the tick values*.
+- **Violin quantile lines.** `ViolinPlot::with_quantiles([0.25, 0.5, 0.75])` (CLI `kuva violin --quantiles 0.25,0.5,0.75`) draws a line across each violin at those quantiles, solid for the median and dashed for the rest.
 - **Box plot width by group size.** `BoxPlot::with_var_width(true)` (CLI `kuva box --var-width`) scales each box's width with the square root of its group's size.
 - **Box plot outliers.** `BoxPlot::with_show_outliers(true)` (CLI `kuva box --show-outliers`) draws values beyond the whiskers as open circles; `with_outlier_size` sets their radius.
 - **Box plot mean marker.** `BoxPlot::with_show_mean(true)` (CLI `kuva box --show-mean`) marks each group's mean with a diamond; the axis range widens to keep it in view.
@@ -64,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Violin plots ignore NaN and infinite values.** One infinite value made the density curve NaN, so the violin wasn't drawn at all.
 - **Box plots ignore NaN and infinite values.** They were sorted into the quartiles and whiskers, so one NaN could turn a box into a line running off the axis. The axis range now uses finite values too.
 - **The last tick label on a log x axis is no longer clipped** at the right edge. The right margin reserved room for the last label on linear axes only, so a log axis ending at 10000 or 20000 cut its label off.
 - **`Heatmap::with_legend` titles the colour bar** ([#140](https://github.com/Psy-Fer/kuva/issues/140)). The label was stored but never drawn, so a heatmap's colour bar had no way to show its unit; `kuva heatmap --legend` had the same problem.

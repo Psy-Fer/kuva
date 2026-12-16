@@ -62,12 +62,28 @@ pub struct ViolinPlot {
     pub split_color: String,
     pub split_group_colors: Option<Vec<String>>,
     pub split_legend_label: Option<String>,
+    /// Quantiles (each in `0..=1`) drawn as lines across each violin; see
+    /// [`ViolinPlot::with_quantiles`].
+    pub quantiles: Vec<f64>,
 }
 
 /// A single group (one violin) with a category label and raw values.
 pub struct ViolinGroup {
     pub label: String,
     pub values: Vec<f64>,
+}
+
+impl ViolinGroup {
+    /// The group's finite values, sorted. Quantile lines, the mean line and the
+    /// inner box leave NaN and infinite values out.
+    pub fn sorted_finite(&self) -> Vec<f64> {
+        crate::plot::finite_sorted(&self.values)
+    }
+
+    /// Mean of the group's finite values, or `None` if it has none.
+    pub fn mean(&self) -> Option<f64> {
+        crate::plot::finite_mean(&self.values)
+    }
 }
 
 impl Default for ViolinPlot {
@@ -100,6 +116,7 @@ impl ViolinPlot {
             split_color: "tomato".into(),
             split_group_colors: None,
             split_legend_label: None,
+            quantiles: vec![],
         }
     }
 
@@ -320,6 +337,28 @@ impl ViolinPlot {
     /// Attach a legend label for the split-violin's "other half".
     pub fn with_split_legend<S: Into<String>>(mut self, label: S) -> Self {
         self.split_legend_label = Some(label.into());
+        self
+    }
+
+    /// Draw a line across each violin at these quantiles of the group's values
+    /// (each from `0` to `1`; `[0.25, 0.5, 0.75]` gives the quartiles).
+    ///
+    /// Each line is as wide as the violin at that value. The median (`0.5`) is
+    /// solid and the others are dashed, in black or white, whichever stands out
+    /// more against the violin's fill. Values outside `0..=1` are dropped. Split
+    /// violins get lines on each half from that half's own values.
+    ///
+    /// ```rust,no_run
+    /// # use kuva::plot::ViolinPlot;
+    /// let plot = ViolinPlot::new()
+    ///     .with_group("A", vec![1.0, 2.0, 2.5, 3.0, 3.5, 4.0, 6.0])
+    ///     .with_quantiles([0.25, 0.5, 0.75]);
+    /// ```
+    pub fn with_quantiles(mut self, quantiles: impl IntoIterator<Item = f64>) -> Self {
+        self.quantiles = quantiles
+            .into_iter()
+            .filter(|q| (0.0..=1.0).contains(q))
+            .collect();
         self
     }
 }

@@ -88,6 +88,21 @@ let plot = ViolinPlot::new().with_group("", data.clone()).with_bandwidth(2.0);
 
 ---
 
+## Quantile lines
+
+`.with_quantiles([0.25, 0.5, 0.75])` draws a line across each violin at those quantiles of the group's values, each as wide as the violin at that value. The median is solid and the others are dashed. The lines are black or white, whichever stands out more against the violin's fill. Quantiles outside `0` to `1` are dropped, and split violins get lines on each half from that half's own values.
+
+```rust,no_run
+# use kuva::plot::ViolinPlot;
+let plot = ViolinPlot::new()
+    .with_group("A", vec![1.0, 2.0, 2.5, 3.0, 3.5, 4.0, 6.0])
+    .with_quantiles([0.25, 0.5, 0.75]);
+```
+
+NaN and infinite values are left out of the density curve and the quantiles.
+
+---
+
 ## Point overlays
 
 Adding individual points on top of the violin makes the sample size visible and helps readers judge the reliability of the density estimate.
@@ -231,6 +246,7 @@ let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
 | `.with_overlay_color(s)` | Overlay point color (default `"rgba(0,0,0,0.45)"`) |
 | `.with_overlay_size(r)` | Overlay point radius in pixels (default `3.0`) |
 | `.with_horizontal(bool)` | Rotate chart: categories on Y-axis, values on X-axis (default `false`) |
+| `.with_quantiles(iter)` | Lines across each violin at these quantiles (`0` to `1`); median solid, others dashed |
 
 **See also:** [Box Plot](./boxplot.md) for a simpler quantile summary, [Raincloud Plot](./raincloud.md) for violin + box + points combined, [Ridgeline Plot](./ridgeline.md) for stacking many groups' densities.
 
@@ -253,6 +269,7 @@ Kernel-density violin plot. Same input format as `box`.
 | `--overlay-points` | off | Overlay individual points as a jittered strip |
 | `--overlay-swarm` | off | Overlay individual points as a non-overlapping beeswarm |
 | `--horizontal` | off | Render groups on the Y-axis, values on the X-axis |
+| `--quantiles <Q,...>` | — | Lines across each violin at these quantiles, e.g. `0.25,0.5,0.75` |
 | `--signif <A,B,P>` | — | Significance bracket between groups A and B with p-value P, labelled with stars by default. A and B are group labels, or `#i` for a zero-based group index; a non-numeric P is drawn verbatim. Repeatable; brackets stack above the data and the value axis grows to fit. See [Significance Brackets](../reference/significance.md) |
 | `--signif-format <STYLE>` | `stars` | Bracket label style: `stars` (`*`–`****`, `ns`), `p` (`p = 0.023`), or `both` |
 

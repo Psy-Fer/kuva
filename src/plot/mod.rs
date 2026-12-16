@@ -177,3 +177,20 @@ pub const MAX_COUNT_OPTION: usize = 1_000;
 /// data and a step in the drawn path. A larger count is drawn as this many,
 /// with a `count.capped` render warning. The defaults are 200 or fewer.
 pub const MAX_KDE_SAMPLES: usize = 10_000;
+
+/// The finite values of `values`, sorted ascending. Box and violin statistics
+/// leave NaN and infinite values out.
+pub(crate) fn finite_sorted(values: &[f64]) -> Vec<f64> {
+    let mut v: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    v.sort_by(f64::total_cmp);
+    v
+}
+
+/// Mean of the finite values of `values`, or `None` if there are none.
+pub(crate) fn finite_mean(values: &[f64]) -> Option<f64> {
+    let (sum, n) = values
+        .iter()
+        .filter(|v| v.is_finite())
+        .fold((0.0, 0usize), |(s, n), v| (s + v, n + 1));
+    (n > 0).then(|| sum / n as f64)
+}

@@ -2248,6 +2248,15 @@ pub fn emit_violin_plot(p: &ViolinPlot) -> String {
     if p.horizontal {
         frags.push(".with_horizontal(true)".to_string());
     }
+    if !p.quantiles.is_empty() {
+        let list = p
+            .quantiles
+            .iter()
+            .map(|q| f64_lit(*q))
+            .collect::<Vec<_>>()
+            .join(", ");
+        frags.push(format!(".with_quantiles([{list}])"));
+    }
     chain("ViolinPlot::new()", frags)
 }
 
