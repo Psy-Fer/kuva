@@ -531,3 +531,50 @@ fn box_outliers_are_drawn_and_in_range() {
         assert!(open_circles(&svg, "#336699").is_empty());
     }
 }
+
+/// Widths of the rects filled with `fill`, in document order.
+fn rect_widths(svg: &str, fill: &str) -> Vec<f64> {
+    svg.split("<rect ")
+        .skip(1)
+        .map(|r| r.split("/>").next().unwrap_or(""))
+        .filter(|r| r.contains(&format!("fill=\"{fill}\"")))
+        .filter_map(|r| r.split("width=\"").nth(1)?.split('"').next()?.parse().ok())
+        .collect()
+}
+
+/// Set A: `with_var_width` scales box width with sqrt(n): 25 values against 400
+/// draw a box a quarter as wide. NaNs don't count.
+#[test]
+fn box_var_width_follows_sqrt_n() {
+    let mut small: Vec<f64> = (0..25).map(|i| (i % 5) as f64).collect();
+    small.extend([f64::NAN; 75]);
+    let make = |var: bool| {
+        BoxPlot::new()
+            .with_group(
+                "large",
+                (0..400).map(|i| (i % 17) as f64).collect::<Vec<_>>(),
+            )
+            .with_group("small", small.clone())
+            .with_color("#336699")
+            .with_var_width(var)
+    };
+    assert_eq!(make(true).width_factors(), vec![1.0, 0.25]);
+    assert_eq!(make(false).width_factors(), vec![1.0, 1.0]);
+
+    let widths = |var: bool| {
+        let plots = vec![Plot::Box(make(var))];
+        let layout = Layout::auto_from_plots(&plots);
+        let svg = SvgBackend::new()
+            .with_rect_batching(false)
+            .render_scene(&render_multiple(plots, layout));
+        if var {
+            common::write_test_output("test_outputs/boxplot_var_width.svg", &svg).unwrap();
+        }
+        rect_widths(&svg, "#336699")
+    };
+    let w = widths(true);
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert!((w[1] / w[0] - 0.25).abs() < 0.01, "{w:?}");
+    let same = widths(false);
+    assert!((same[1] - same[0]).abs() < 1e-9, "{same:?}");
+}

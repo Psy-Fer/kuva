@@ -465,6 +465,62 @@ fn box_show_outliers_flag() {
     assert!(open(&with) > 0, "samples.tsv has outliers");
 }
 
+/// Set A: `--var-width` makes boxes of smaller groups narrower.
+#[test]
+fn box_var_width_flag() {
+    // 64 values in group "big", 16 in "small": the small box is half as wide.
+    let mut input = String::from("group\tvalue\n");
+    for i in 0..64 {
+        input.push_str(&format!("big\t{}\n", i % 9));
+    }
+    for i in 0..16 {
+        input.push_str(&format!("small\t{}\n", i % 5));
+    }
+    let widths = |extra: &[&str]| {
+        let mut args = vec![
+            "box",
+            "--group-col",
+            "group",
+            "--value-col",
+            "value",
+            "--color",
+            "#336699",
+            "--no-rect-batching",
+        ];
+        args.extend_from_slice(extra);
+        let (stdout, stderr, code) = run_with_stdin(&args, &input);
+        assert_eq!(code, 0, "{stderr}");
+        stdout
+            .split("<rect ")
+            .skip(1)
+            .map(|r| r.split("/>").next().unwrap_or(""))
+            .filter(|r| r.contains("fill=\"#336699\""))
+            .filter_map(|r| {
+                r.split("width=\"")
+                    .nth(1)?
+                    .split('"')
+                    .next()?
+                    .parse::<f64>()
+                    .ok()
+            })
+            .collect::<Vec<f64>>()
+    };
+    let plain = widths(&[]);
+    let var = widths(&["--var-width"]);
+    assert!(
+        plain.len() > 1 && plain.len() == var.len(),
+        "{plain:?} {var:?}"
+    );
+    let spread = |w: &[f64]| {
+        w.iter().cloned().fold(0.0, f64::max) - w.iter().cloned().fold(f64::MAX, f64::min)
+    };
+    assert!(spread(&plain) < 1e-9, "equal widths by default: {plain:?}");
+    assert!(
+        (var[1] / var[0] - 0.5).abs() < 0.01,
+        "sqrt(16 / 64): {var:?}"
+    );
+}
+
 #[test]
 fn test_violin_svg() {
     let (stdout, stderr, code) = run_with_file(&[

@@ -2633,6 +2633,7 @@ fn draw_mean_marker(
 
 fn add_boxplot(boxplot: &BoxPlot, scene: &mut Scene, computed: &ComputedLayout) {
     let theme = &computed.theme;
+    let width_factors = boxplot.width_factors();
 
     for (i, group) in boxplot.groups.iter().enumerate() {
         let sorted = group.sorted_finite();
@@ -2654,7 +2655,7 @@ fn add_boxplot(boxplot: &BoxPlot, scene: &mut Scene, computed: &ComputedLayout) 
         let (lower_whisker, upper_whisker) = (stats.low, stats.high);
 
         let cat = i as f64 + 1.0;
-        let w = boxplot.width / 2.0;
+        let w = boxplot.width / 2.0 * width_factors[i];
 
         // Notch half-width in data units: ~95% CI on the median (McGill et al.
         // 1978) scaled by `notch_width`, clamped so it never crosses the

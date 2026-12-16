@@ -61,6 +61,9 @@ pub struct BoxPlot {
     pub show_outliers: bool,
     /// Radius of the outlier circles in pixels (default `3.0`).
     pub outlier_size: f64,
+    /// Scale each box's width with the square root of its group size; see
+    /// [`BoxPlot::with_var_width`].
+    pub var_width: bool,
 }
 
 /// A single group (one box) with a category label and raw values.
@@ -123,6 +126,7 @@ impl BoxPlot {
             show_mean: false,
             show_outliers: false,
             outlier_size: 3.0,
+            var_width: false,
         }
     }
 
@@ -315,6 +319,45 @@ impl BoxPlot {
     pub fn with_show_outliers(mut self, show: bool) -> Self {
         self.show_outliers = show;
         self
+    }
+
+    /// Scale each box's width with the square root of its group's size (default
+    /// `false`).
+    ///
+    /// The group with the most values keeps the full width set by
+    /// [`BoxPlot::with_width`]; a group with a quarter as many values is half as
+    /// wide. Only finite values are counted. Whisker caps, the notch and the mean
+    /// marker scale with the box.
+    ///
+    /// ```rust,no_run
+    /// # use kuva::plot::BoxPlot;
+    /// let plot = BoxPlot::new()
+    ///     .with_group("Large", (0..400).map(|i| (i % 17) as f64))
+    ///     .with_group("Small", (0..25).map(|i| (i % 5) as f64))
+    ///     .with_var_width(true);
+    /// ```
+    pub fn with_var_width(mut self, on: bool) -> Self {
+        self.var_width = on;
+        self
+    }
+
+    /// The share of the full box width each group is drawn at, in group order: all
+    /// `1.0`, or with [`BoxPlot::with_var_width`] the square root of the group's
+    /// finite value count over the largest group's.
+    pub fn width_factors(&self) -> Vec<f64> {
+        if !self.var_width {
+            return vec![1.0; self.groups.len()];
+        }
+        let counts: Vec<usize> = self
+            .groups
+            .iter()
+            .map(|g| g.values.iter().filter(|v| v.is_finite()).count())
+            .collect();
+        let max = counts.iter().copied().max().unwrap_or(0).max(1);
+        counts
+            .iter()
+            .map(|&n| (n as f64 / max as f64).sqrt())
+            .collect()
     }
 
     /// Radius of the outlier circles in pixels (default `3.0`). Values that aren't

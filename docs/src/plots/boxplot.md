@@ -70,6 +70,18 @@ let plot = BoxPlot::new()
     .with_show_mean(true);
 ```
 
+### Width by group size
+
+`.with_var_width(true)` scales each box's width with the square root of its group's size, so groups built from fewer values look lighter. The largest group keeps the full width set by `.with_width`; a group with a quarter as many values is half as wide. Only finite values are counted.
+
+```rust,no_run
+# use kuva::plot::BoxPlot;
+let plot = BoxPlot::new()
+    .with_group("Large", (0..400).map(|i| (i % 17) as f64))
+    .with_group("Small", (0..25).map(|i| (i % 5) as f64))
+    .with_var_width(true);
+```
+
 ---
 
 ## Point overlays
@@ -211,6 +223,7 @@ let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
 | `.with_show_mean(bool)` | Mark each group's mean with a diamond (default `false`) |
 | `.with_show_outliers(bool)` | Draw values beyond the whiskers as open circles (default `false`) |
 | `.with_outlier_size(r)` | Outlier circle radius in pixels (default `3.0`) |
+| `.with_var_width(bool)` | Scale box width with the square root of group size (default `false`) |
 
 **See also:** [Violin Plot](./violin.md) for the full density shape, [Raincloud Plot](./raincloud.md) for box + density + points combined, [Strip Plot](./strip.md) for the raw points alone.
 
@@ -234,6 +247,7 @@ Box-and-whisker plot. Groups are taken from one column; values from another.
 | `--horizontal` | off | Render groups on the Y-axis, values on the X-axis |
 | `--show-mean` | off | Mark each group's mean with a diamond |
 | `--show-outliers` | off | Draw values beyond the whiskers as open circles |
+| `--var-width` | off | Scale box width with the square root of group size |
 | `--signif <A,B,P>` | — | Significance bracket between groups A and B with p-value P, labelled with stars by default. A and B are group labels, or `#i` for a zero-based group index; a non-numeric P is drawn verbatim. Repeatable; brackets stack above the data and the value axis grows to fit. See [Significance Brackets](../reference/significance.md) |
 | `--signif-format <STYLE>` | `stars` | Bracket label style: `stars` (`*`–`****`, `ns`), `p` (`p = 0.023`), or `both` |
 

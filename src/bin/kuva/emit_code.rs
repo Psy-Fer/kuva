@@ -657,6 +657,9 @@ pub fn emit_boxplot(p: &BoxPlot) -> String {
     if p.show_outliers {
         frags.push(".with_show_outliers(true)".to_string());
     }
+    if p.var_width {
+        frags.push(".with_var_width(true)".to_string());
+    }
     if (p.outlier_size - 3.0).abs() > f64::EPSILON {
         frags.push(format!(".with_outlier_size({})", f64_lit(p.outlier_size)));
     }

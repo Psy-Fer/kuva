@@ -58,6 +58,10 @@ pub struct BoxArgs {
     #[arg(long)]
     pub show_outliers: bool,
 
+    /// Scale each box's width with the square root of its group size.
+    #[arg(long)]
+    pub var_width: bool,
+
     #[command(flatten)]
     pub input: InputArgs,
 
@@ -108,6 +112,9 @@ pub fn run(args: BoxArgs) -> Result<(), String> {
         }
         if args.show_outliers {
             plot = plot.with_show_outliers(true);
+        }
+        if args.var_width {
+            plot = plot.with_var_width(true);
         }
         if args.horizontal {
             plot = plot.with_horizontal(true);
@@ -181,6 +188,9 @@ pub fn run(args: BoxArgs) -> Result<(), String> {
     }
     if args.show_outliers {
         plot = plot.with_show_outliers(true);
+    }
+    if args.var_width {
+        plot = plot.with_var_width(true);
     }
     if args.horizontal {
         plot = plot.with_horizontal(true);
