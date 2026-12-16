@@ -506,10 +506,10 @@ pub struct Layout {
     /// `colorbar_tick_format` (which the user may set after `auto_from_plots`). `None`
     /// when no colorbar is present or the layout was built by hand.
     pub(crate) colorbar_tick_values: Option<Vec<f64>>,
-    /// Plot-area size (width, height) a plot asked for, used instead of the default 600 x 450
-    /// when the canvas size isn't set. Set by `auto_from_plots` for a `Clustermap` with a
-    /// fixed cell size, so the canvas is the margins (resolved at render time, after any
-    /// title or legend added later) plus exactly the room the table needs.
+    /// Plot-area size (width, height) used instead of the default 600 x 450 when the canvas
+    /// size isn't set. Set by [`Layout::with_plot_size`], and by `auto_from_plots` for a
+    /// `Clustermap` with a fixed cell size, so the canvas is the margins (resolved at render
+    /// time, after any title or legend added later) plus exactly the room the plot needs.
     pub(crate) auto_plot_size: (Option<f64>, Option<f64>),
     pub y2_range: Option<(f64, f64)>,
     pub data_y2_range: Option<(f64, f64)>,
@@ -2249,6 +2249,37 @@ impl Layout {
 
     pub fn with_height(mut self, height: f64) -> Self {
         self.height = Some(height);
+        self
+    }
+
+    /// Size the plot area (the region inside the axes) instead of the whole canvas.
+    ///
+    /// Margins for the title, axis labels, ticks and legend are worked out as usual, and the
+    /// canvas becomes the plot area plus those margins. Use it when the data area has to be
+    /// an exact size, e.g. so each heatmap cell is a whole number of pixels, or so several
+    /// figures line up. The default plot area is 600 x 450.
+    ///
+    /// [`Layout::with_width`] and [`Layout::with_height`] fix the canvas instead and take
+    /// precedence on their axis. A size that isn't positive and finite is ignored. Plots that
+    /// lay themselves out inside the canvas without axes (pie, chord, treemap and the like)
+    /// get the extra room but don't fill it exactly.
+    ///
+    /// ```rust,no_run
+    /// use kuva::prelude::*;
+    ///
+    /// let data = vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]];
+    /// let plots = vec![Plot::Heatmap(Heatmap::new().with_data(data))];
+    /// // 3 x 2 cells of 40 px each, whatever the margins turn out to be.
+    /// let layout = Layout::auto_from_plots(&plots).with_plot_size(120.0, 80.0);
+    /// ```
+    pub fn with_plot_size(mut self, width: f64, height: f64) -> Self {
+        let ok = |v: f64| (v.is_finite() && v > 0.0).then_some(v);
+        if let Some(w) = ok(width) {
+            self.auto_plot_size.0 = Some(w);
+        }
+        if let Some(h) = ok(height) {
+            self.auto_plot_size.1 = Some(h);
+        }
         self
     }
 

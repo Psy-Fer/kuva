@@ -67,6 +67,19 @@ let layout = Layout::auto_from_plots(&plots)
     .with_height(300.0); // total SVG height in pixels
 ```
 
+These set the whole canvas, so the plot area is whatever is left after the margins, and it changes if the margins do (a longer tick label, a legend, a new kuva version). To fix the plot area instead, use `.with_plot_size(w, h)`. The margins are worked out as usual and the canvas grows around the plot area:
+
+```rust,no_run
+# use kuva::render::layout::Layout;
+# use kuva::render::plots::Plot;
+# let plots: Vec<Plot> = vec![];
+// A 30 x 10 heatmap with 12 px cells.
+let layout = Layout::auto_from_plots(&plots)
+    .with_plot_size(360.0, 120.0);
+```
+
+`with_width` / `with_height` take precedence on their axis if you set both. Plots drawn without axes (pie, chord, treemap and the like) get the extra room but don't fill it exactly. There is no CLI flag for it yet.
+
 ---
 
 ## Ticks
@@ -709,6 +722,7 @@ Wrapping splits at whitespace boundaries. A single word longer than the limit is
 |--------|-------------|
 | `.with_width(px)` | Total SVG width in pixels |
 | `.with_height(px)` | Total SVG height in pixels |
+| `.with_plot_size(w, h)` | Plot-area size in pixels; the canvas is this plus the margins |
 | `.with_scale(f)` | Uniform scale factor for all plot chrome (default `1.0`). Font sizes, margins, tick marks, legend geometry, and arrow sizes all multiply by `f`. Canvas size is unaffected. `TextAnnotation::font_size` and `ReferenceLine::stroke_width` must be scaled manually. |
 | `.with_equal_aspect()` | Expand the shorter axis so 1 data unit maps to the same pixel count on both axes. No-op on log axes and pixel-space plots. |
 
