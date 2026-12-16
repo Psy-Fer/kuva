@@ -1,6 +1,6 @@
 mod common;
 use kuva::backend::svg::SvgBackend;
-use kuva::plot::{ColorMap, Heatmap, PhyloTree};
+use kuva::plot::{ColorMap, Heatmap, PhyloTree, ValueFormat};
 use kuva::render::figure::Figure;
 use kuva::render::layout::Layout;
 use kuva::render::plots::Plot;
@@ -96,6 +96,7 @@ fn heatmap_wide_outlier_does_not_blank_every_value() {
         let hm = Heatmap::new()
             .with_data(vec![row])
             .with_values()
+            .with_value_format(ValueFormat::Fixed(2))
             .with_color_map(ColorMap::Viridis);
         let plots = vec![Plot::Heatmap(hm)];
         let layout = Layout::auto_from_plots(&plots)
@@ -404,10 +405,14 @@ fn test_heatmap_custom_range_bounds() {
 #[test]
 fn test_heatmap_cell_size_default() {
     let hm = Heatmap::new().with_data(vec![vec![1.0, 2.0], vec![3.0, 4.0]]);
-    assert!(
-        (hm.cell_size - 0.99).abs() < 1e-9,
-        "default cell_size should be 0.99"
-    );
+    assert_eq!(hm.cell_size, None, "default cell_size should be automatic");
+    // Automatic: flush below 8 px, a 1% gap from 8 px up.
+    assert_eq!(hm.effective_cell_size(7.9), 1.0);
+    assert_eq!(hm.effective_cell_size(8.0), 0.99);
+    assert_eq!(hm.effective_cell_size(f64::INFINITY), 0.99);
+    // A value set by the user wins at any size.
+    let gapped = hm.with_cell_size(0.9);
+    assert_eq!(gapped.effective_cell_size(2.0), 0.9);
 }
 
 /// Parse all (x, width) pairs from SVG `<rect>` elements.
@@ -486,7 +491,7 @@ fn test_heatmap_cell_size_flush() {
     // so SVG anti-aliasing hairlines are covered.
     let data = vec![vec![1.0, 2.0, 3.0, 4.0]];
     let hm = Heatmap::new().with_data(data).with_cell_size(1.0);
-    assert!((hm.cell_size - 1.0).abs() < 1e-9);
+    assert_eq!(hm.cell_size, Some(1.0));
     let plots = vec![Plot::Heatmap(hm)];
     let layout = Layout::auto_from_plots(&plots).with_width(500.0);
     let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
@@ -514,16 +519,92 @@ fn test_heatmap_cell_size_clamp() {
     let hm = Heatmap::new()
         .with_data(vec![vec![1.0]])
         .with_cell_size(2.0);
-    assert!(
-        (hm.cell_size - 1.0).abs() < 1e-9,
+    assert_eq!(
+        hm.cell_size,
+        Some(1.0),
         "cell_size should be clamped to 1.0"
     );
     let hm2 = Heatmap::new()
         .with_data(vec![vec![1.0]])
         .with_cell_size(0.1);
-    assert!(
-        (hm2.cell_size - 0.5).abs() < 1e-9,
+    assert_eq!(
+        hm2.cell_size,
+        Some(0.5),
         "cell_size should be clamped to 0.5"
+    );
+    let hm3 = Heatmap::new()
+        .with_data(vec![vec![1.0]])
+        .with_cell_size(f64::NAN);
+    assert_eq!(hm3.cell_size, None, "a NaN cell size should be ignored");
+}
+
+/// Widths of the cells of a 1-row heatmap with `cols` columns drawn 500 px wide,
+/// sorted left to right, plus the output SVG.
+fn one_row_cells(hm: Heatmap, cols: usize) -> (Vec<(f64, f64)>, String) {
+    let plots = vec![Plot::Heatmap(hm)];
+    let layout = Layout::auto_from_plots(&plots).with_width(500.0);
+    let svg = SvgBackend::new()
+        .with_rect_batching(false)
+        .render_scene(&render_multiple(plots, layout));
+    let mut cells = extract_cell_rects_n(&parse_rect_xw(&svg), cols);
+    assert_eq!(cells.len(), cols, "expected {cols} cell rects");
+    cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (cells, svg)
+}
+
+/// Set H: on a dense grid even the 1% gap renders as a visible grid, so cells
+/// under 8 px are drawn flush by default. Setting a cell size keeps the gaps.
+#[test]
+fn test_heatmap_dense_grid_goes_flush_by_default() {
+    let data = vec![(0..120).map(|v| v as f64).collect::<Vec<_>>()];
+    let (cells, svg) = one_row_cells(Heatmap::new().with_data(data.clone()), 120);
+    common::write_test_output("test_outputs/heatmap_dense_auto_flush.svg", &svg).unwrap();
+    assert!(
+        cells[0].1 < 8.0,
+        "cells should be under 8 px: {}",
+        cells[0].1
+    );
+    for w in cells.windows(2) {
+        assert!(
+            w[0].0 + w[0].1 > w[1].0,
+            "dense cells should overlap their neighbour: {:?} {:?}",
+            w[0],
+            w[1]
+        );
+    }
+
+    let (cells, _) = one_row_cells(Heatmap::new().with_data(data).with_cell_size(0.99), 120);
+    for w in cells.windows(2) {
+        assert!(
+            w[0].0 + w[0].1 < w[1].0 + 1e-3,
+            "an explicit 0.99 should keep the gaps: {:?} {:?}",
+            w[0],
+            w[1]
+        );
+    }
+}
+
+/// Flush cells overlap their neighbours, but they are one `RectBatch`, so the
+/// SVG still writes them as one path per colour (a two-colour 60 x 60 grid).
+#[test]
+fn test_heatmap_flush_cells_still_batch() {
+    let data: Vec<Vec<f64>> = (0..60)
+        .map(|i| (0..60).map(|j| ((i + j) % 2) as f64).collect())
+        .collect();
+    let plots = vec![Plot::Heatmap(Heatmap::new().with_data(data))];
+    let layout = Layout::auto_from_plots(&plots)
+        .with_width(500.0)
+        .with_height(500.0);
+    let svg = SvgBackend::new().render_scene(&render_multiple(plots, layout));
+    common::write_test_output("test_outputs/heatmap_flush_batched.svg", &svg).unwrap();
+    assert!(
+        svg.matches("<rect").count() < 100,
+        "3,600 flush cells should not be written as separate rects"
+    );
+    // One path per colour, each holding 1,800 cells.
+    assert!(
+        svg.matches("zm").count() >= 2 * 1799,
+        "cells should be batched"
     );
 }
 

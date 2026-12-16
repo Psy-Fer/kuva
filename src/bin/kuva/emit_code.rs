@@ -4191,8 +4191,8 @@ pub fn emit_heatmap_plot(p: &Heatmap) -> String {
             frags.push(format!(".{method}(vec![{list}])"));
         }
     }
-    if (p.cell_size - 0.99).abs() > f64::EPSILON {
-        frags.push(format!(".with_cell_size({})", f64_lit(p.cell_size)));
+    if let Some(f) = p.cell_size {
+        frags.push(format!(".with_cell_size({})", f64_lit(f)));
     }
     chain("Heatmap::new()", frags)
 }

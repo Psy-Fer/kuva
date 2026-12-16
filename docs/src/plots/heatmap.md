@@ -302,7 +302,7 @@ Column reordering works the same way via `with_x_categories`. Unlike `with_y_cat
 | `.with_x_range(lo, hi)` | Set custom x-axis extent (default `[0.5, cols + 0.5]`) |
 | `.with_y_range(lo, hi)` | Set custom y-axis extent (default `[0.5, rows + 0.5]`); cells are spread evenly, in log units on a log axis |
 | `.with_x_edges(edges)` / `.with_y_edges(edges)` | Explicit cell edges (`cols + 1` / `rows + 1` values), like `pcolormesh` |
-| `.with_cell_size(factor)` | Cell fill fraction `[0.5, 1.0]`. Default `0.99` leaves a thin gap between cells. Pass `1.0` for flush cells with no visible boundary — useful for large grids. |
+| `.with_cell_size(factor)` | Cell fill fraction `[0.5, 1.0]`; `1.0` draws cells flush. Default: flush for cells under 8 px, `0.99` (a thin gap) otherwise |
 | `.with_legend(s)` | Title the colour bar, typically with the unit of the values (`"dB"`) |
 
 **Layout methods used with heatmaps:**
@@ -342,6 +342,7 @@ Bacteroidetes  1  262
 | `--colormap <NAME>` | `viridis` | Color map: `viridis`, `inferno`, `grayscale` |
 | `--values` | off | Print numeric values in each cell |
 | `--value-format <FORMAT>` | `auto` | How values are written: `auto`, `int` or `fixed:N` |
+| `--cell-fraction <F>` | auto | Share of each cell slot the cell fills, `0.5` to `1`; `1` is flush. Auto is flush under 8 px, `0.99` otherwise |
 | `--legend <LABEL>` | — | Colour bar title (for example the unit) |
 | `--long-format` | off | Accept `(row, col, value)` triples instead of a wide matrix |
 | `--row-col <COL>` | `0` | Row-label column (with `--long-format`) |
@@ -371,7 +372,14 @@ kuva heatmap counts.tsv --long-format \
 
 #### Cell size
 
-`Heatmap::with_cell_size(factor)` controls the fraction of each cell's natural size used when drawing the cell rectangle. The default `0.99` leaves a thin gap that makes cell boundaries visible. Pass `1.0` for flush cells with no visible boundary — recommended for large grids where the gap becomes a distracting grid pattern. Not yet exposed as a CLI flag; use the library directly.
+`Heatmap::with_cell_size(factor)` sets the fraction of each cell's slot that the cell fills, from `0.5` to `1.0`. Below `1.0` there is a gap that shows the cell boundaries. At `1.0` the cells are drawn flush, each overlapping its neighbours by 0.5 px so anti-aliasing does not leave faint lines between them.
+
+Without it, the choice depends on how big the cells are drawn. Cells at least 8 px wide and tall get `0.99`, a thin gap. Smaller cells are drawn flush, because on a dense grid even a sub-pixel gap shows up as a grid pattern over the data. Set a value to fix the look either way, for example `0.99` to keep gaps on a dense grid. The CLI flag is `--cell-fraction`.
+
+```bash
+# keep thin gaps on a dense matrix
+kuva heatmap dp_matrix.tsv --cell-fraction 0.99
+```
 
 ---
 

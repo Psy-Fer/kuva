@@ -1,6 +1,10 @@
 pub use crate::plot::colormap::ColorMap;
 use crate::plot::value_format::ValueFormat;
 
+/// Cells drawn smaller than this many pixels, in width or height, are drawn
+/// flush unless [`Heatmap::with_cell_size`] was called.
+pub const AUTO_FLUSH_BELOW_PX: f64 = 8.0;
+
 /// Builder for a heatmap.
 ///
 /// Renders a two-dimensional grid of colored cells. Cell color encodes the
@@ -115,11 +119,11 @@ pub struct Heatmap {
     pub x_edges: Option<Vec<f64>>,
     /// Explicit row edges (`rows + 1` values); see [`Heatmap::with_y_edges`].
     pub y_edges: Option<Vec<f64>>,
-    /// Fraction of each cell's natural size used when drawing the cell rect.
-    /// `0.99` (default) leaves a 1% gap between cells, making cell boundaries
-    /// visible. `1.0` draws cells flush — useful for large grids where the gap
-    /// becomes a distracting grid pattern.
-    pub cell_size: f64,
+    /// Fraction of each cell's natural size used when drawing the cell rect,
+    /// from `0.5` to `1.0`; see [`Heatmap::with_cell_size`]. `None` (default)
+    /// picks one from the drawn cell size: flush cells when the smallest cell
+    /// is under [`AUTO_FLUSH_BELOW_PX`] pixels wide or tall, `0.99` otherwise.
+    pub cell_size: Option<f64>,
 }
 
 impl Default for Heatmap {
@@ -147,7 +151,7 @@ impl Heatmap {
             y_range: None,
             x_edges: None,
             y_edges: None,
-            cell_size: 0.99,
+            cell_size: None,
         }
     }
 
@@ -452,13 +456,42 @@ impl Heatmap {
 
     /// Set the cell size as a fraction of each cell's natural width and height.
     ///
-    /// The default `0.99` leaves a thin gap that makes cell boundaries visible.
-    /// Pass `1.0` to draw cells flush with no gap — recommended for large grids
-    /// where the gap becomes a distracting grid pattern.
+    /// Below `1.0` cells are drawn smaller than their slot, leaving a gap that
+    /// shows the cell boundaries. `1.0` draws cells flush: each cell overlaps
+    /// its neighbours by 0.5 px so anti-aliasing does not leave faint seams
+    /// between them.
     ///
-    /// Values are clamped to `[0.5, 1.0]`.
+    /// Without this call the size depends on how big the cells are drawn. Cells
+    /// at least [`AUTO_FLUSH_BELOW_PX`] pixels in both directions get `0.99`, a
+    /// thin gap. Smaller cells are drawn flush, because on a dense grid even a
+    /// sub-pixel gap renders as a visible grid pattern. Call this to fix the
+    /// look either way, e.g. `0.99` to keep the gaps on a dense grid.
+    ///
+    /// Values are clamped to `[0.5, 1.0]`; a non-finite value is ignored.
+    ///
+    /// ```rust,no_run
+    /// use kuva::plot::Heatmap;
+    ///
+    /// let data = vec![vec![1.0, 2.0], vec![3.0, 4.0]];
+    /// // Flush cells at any size.
+    /// let heatmap = Heatmap::new().with_data(data).with_cell_size(1.0);
+    /// ```
     pub fn with_cell_size(mut self, factor: impl Into<f64>) -> Self {
-        self.cell_size = factor.into().clamp(0.5, 1.0);
+        let f = factor.into();
+        if f.is_finite() {
+            self.cell_size = Some(f.clamp(0.5, 1.0));
+        }
         self
+    }
+
+    /// The cell size fraction used for cells whose smallest drawn side is
+    /// `min_cell_px` pixels: the value set by [`Heatmap::with_cell_size`], or
+    /// the automatic choice described there.
+    pub fn effective_cell_size(&self, min_cell_px: f64) -> f64 {
+        match self.cell_size {
+            Some(f) => f,
+            None if min_cell_px < AUTO_FLUSH_BELOW_PX => 1.0,
+            None => 0.99,
+        }
     }
 }

@@ -113,13 +113,15 @@ impl SvgBackend {
 
     /// Write runs of plain rectangles compactly (on by default).
     ///
-    /// A run of consecutive rectangles with no stroke, opacity or tooltip, in which no two
-    /// rectangles overlap, is written as one `<path>` per fill colour instead of one `<rect>`
-    /// per rectangle. Brick plots, heatmaps and bar charts are made of exactly such runs, so
-    /// their SVGs come out about half the size and compress much better. Because nothing in the
-    /// run overlaps, paint order cannot matter and the image is unchanged; every rectangle stays
-    /// its own closed subpath, so gaps between neighbours are kept. A run with any overlap is
-    /// written as individual `<rect>`s, exactly as with batching off.
+    /// A run of consecutive rectangles with no stroke, opacity or tooltip is written as one
+    /// `<path>` per fill colour instead of one `<rect>` per rectangle. Brick plots, heatmaps and
+    /// bar charts are made of such runs, so their SVGs come out about half the size and
+    /// compress much better. Every rectangle stays its own closed subpath, so gaps between
+    /// neighbours are kept. Regrouping by colour changes paint order, so the run is split
+    /// wherever two rectangles of different colours overlap and the image is unchanged. The
+    /// exception is overlaps between cells of one [`Primitive::RectBatch`], which may be
+    /// painted in any order (flush heatmap cells overlap their neighbours by 0.5 px to hide
+    /// anti-aliasing seams).
     ///
     /// Turn it off (`false`) when something downstream needs each rectangle as its own element,
     /// e.g. to select or restyle single cells in an editor or with CSS.
@@ -904,6 +906,9 @@ struct PlainRect<'a> {
     w: f64,
     h: f64,
     fill: &'a Color,
+    /// Which [`Primitive::RectBatch`] the rect came from (its position in the run plus one),
+    /// or 0 for a plain `Rect`. Cells of one batch may overlap each other in any order.
+    batch: usize,
 }
 
 /// Whether a fill can move from a `<rect>` to a `<path>` unchanged. A pattern or gradient
@@ -918,8 +923,9 @@ fn batchable_fill(fill: &Color) -> bool {
 }
 
 /// Append `elem`'s rectangles to `out` if every one of them can be batched; otherwise return
-/// `false` (and leave `out` as it was).
-fn push_plain_rects<'a>(elem: &'a Primitive, out: &mut Vec<PlainRect<'a>>) -> bool {
+/// `false` (and leave `out` as it was). `batch` tags the cells of a `RectBatch` (see
+/// [`PlainRect::batch`]) and must be nonzero and different for each element of a run.
+fn push_plain_rects<'a>(elem: &'a Primitive, batch: usize, out: &mut Vec<PlainRect<'a>>) -> bool {
     let finite = |v: [f64; 4]| v.iter().all(|c| c.is_finite());
     match elem {
         Primitive::Rect {
@@ -938,6 +944,7 @@ fn push_plain_rects<'a>(elem: &'a Primitive, out: &mut Vec<PlainRect<'a>>) -> bo
                 w: *width,
                 h: *height,
                 fill,
+                batch: 0,
             });
             true
         }
@@ -955,6 +962,7 @@ fn push_plain_rects<'a>(elem: &'a Primitive, out: &mut Vec<PlainRect<'a>>) -> bo
                     w: w[k],
                     h: h[k],
                     fill: &fills[k],
+                    batch,
                 }));
             }
             ok
@@ -968,7 +976,7 @@ fn push_plain_rects<'a>(elem: &'a Primitive, out: &mut Vec<PlainRect<'a>>) -> bo
 fn rect_run_end(elements: &[Primitive], start: usize) -> usize {
     let mut scratch = Vec::new();
     let mut end = start;
-    while end < elements.len() && push_plain_rects(&elements[end], &mut scratch) {
+    while end < elements.len() && push_plain_rects(&elements[end], 1, &mut scratch) {
         end += 1;
     }
     if scratch.len() < 2 {
@@ -1020,8 +1028,12 @@ const MAX_GRID_CELLS: f64 = 1024.0;
 /// Most big rects one segment may hold; another one starts a new segment.
 const MAX_BIG_RECTS: usize = 64;
 
-/// Whether `r` and `o` overlap in a way that breaks regrouping by colour.
+/// Whether `r` and `o` overlap in a way that breaks regrouping by colour. Cells of the same
+/// `RectBatch` never do: the batch's contract is that its cells may be painted in any order.
 fn conflicts(r: &PlainRect, o: &PlainRect) -> bool {
+    if r.batch != 0 && r.batch == o.batch {
+        return false;
+    }
     let xov = (r.x + r.w).min(o.x + o.w) - r.x.max(o.x);
     let yov = (r.y + r.h).min(o.y + o.h) - r.y.max(o.y);
     xov > OVERLAP_EPS && yov > OVERLAP_EPS && !(opaque(r.fill) && r.fill == o.fill)
@@ -1137,8 +1149,8 @@ impl Segmenter {
 /// with a single rect in a segment stays a `<rect>`.
 fn write_rect_run(svg: &mut String, run: &[Primitive], depth: usize, p: bool) {
     let mut rects = Vec::new();
-    for elem in run {
-        push_plain_rects(elem, &mut rects);
+    for (k, elem) in run.iter().enumerate() {
+        push_plain_rects(elem, k + 1, &mut rects);
     }
     let mut seg = Segmenter::new(&rects);
     for idx in 0..rects.len() {
@@ -1627,6 +1639,40 @@ mod tests {
         let svg = render(els, true);
         assert_eq!(svg.matches("<path").count(), 1, "{svg}");
         assert_eq!(svg.matches('z').count(), 3, "{svg}");
+    }
+
+    /// Flush heatmap cells overlap their neighbours by 0.5 px. Cells of one `RectBatch` may be
+    /// painted in any order, so those overlaps don't split the run. The same overlap between
+    /// two separate primitives (another batch, or a plain rect) still does.
+    #[test]
+    fn overlaps_inside_one_rect_batch_do_not_split_it() {
+        // Two rows of two cells, alternating colours, each 0.5 px larger than its slot.
+        let batch = |x0: f64| Primitive::RectBatch {
+            x: vec![x0, x0 + 10.0, x0, x0 + 10.0],
+            y: vec![0.0, 0.0, 10.0, 10.0],
+            w: vec![10.5; 4],
+            h: vec![10.5; 4],
+            fills: ["#111111", "#eeeeee", "#eeeeee", "#111111"]
+                .map(Color::from)
+                .to_vec(),
+        };
+        let svg = render(vec![batch(0.0)], true);
+        assert_eq!(svg.matches("<path").count(), 2, "{svg}");
+        assert_eq!(svg.matches('z').count(), 4, "{svg}");
+
+        // A second batch overlapping the first: different batches keep their paint order.
+        let svg = render(vec![batch(0.0), batch(15.0)], true);
+        let dark = svg.matches("fill=\"#111111\"").count();
+        assert!(dark >= 2, "the overlap must split the run: {svg}");
+
+        // A plain rect of another colour over the cells also splits it.
+        let svg = render(
+            vec![batch(0.0), rect(5.0, 5.0, 10.0, 10.0, "#ff0000")],
+            true,
+        );
+        let red = svg.find("#ff0000").unwrap();
+        let last_dark = svg.rfind("#111111").unwrap();
+        assert!(last_dark < red, "the red rect must stay on top: {svg}");
     }
 
     /// The default is on, and `SvgBackend` the value-namespace const matches `new()`.

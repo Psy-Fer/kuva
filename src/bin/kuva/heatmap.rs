@@ -29,6 +29,12 @@ pub struct HeatmapArgs {
     #[arg(long, value_name = "FORMAT", value_parser = parse_value_format)]
     pub value_format: Option<kuva::plot::ValueFormat>,
 
+    /// Fraction of each cell's slot it fills, from 0.5 to 1. 1 draws cells
+    /// flush with no gaps; 0.99 leaves a thin gap between cells. By default
+    /// cells under 8 px are drawn flush and larger cells get 0.99.
+    #[arg(long, value_name = "F", value_parser = parse_cell_fraction)]
+    pub cell_fraction: Option<f64>,
+
     /// Show a color bar legend with this label.
     #[arg(long)]
     pub legend: Option<String>,
@@ -60,6 +66,14 @@ pub struct HeatmapArgs {
 
 /// Parse colormap name → ColorMap enum.
 use crate::data::parse_colormap;
+
+/// Clap value parser for `--cell-fraction`: a number from 0.5 to 1.
+fn parse_cell_fraction(s: &str) -> Result<f64, String> {
+    match s.trim().parse::<f64>() {
+        Ok(f) if (0.5..=1.0).contains(&f) => Ok(f),
+        _ => Err(format!("'{s}' is not a number from 0.5 to 1")),
+    }
+}
 
 pub fn run(args: HeatmapArgs) -> Result<(), String> {
     let proj: Vec<ColSpec> = if args.long_format {
@@ -195,6 +209,9 @@ pub fn run(args: HeatmapArgs) -> Result<(), String> {
     }
     if let Some(format) = args.value_format {
         plot = plot.with_value_format(format);
+    }
+    if let Some(f) = args.cell_fraction {
+        plot = plot.with_cell_size(f);
     }
     if let Some(ref label) = args.legend {
         plot = plot.with_legend(label.clone());

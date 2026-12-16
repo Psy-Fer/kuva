@@ -22,6 +22,10 @@ the path, so the thin gaps between bricks or cells are kept, and the image is th
   split at that point and batching carries on after it.
 - Rectangles of the same solid colour may overlap; painting them once as one shape looks the
   same. (A translucent colour would look lighter, so its overlaps split the run too.)
+- Flush heatmap cells overlap their neighbours by 0.5 px to hide anti-aliasing seams. These
+  cells are grouped by colour anyway, which can move a boundary between two cells by up to
+  0.5 px. In Chrome under 0.2% of pixels change by more than 20/255, and the image looks the
+  same.
 
 It is on by default for every SVG kuva writes. Turn it off if something downstream needs each
 rectangle as its own element, for example to select or restyle single cells in Inkscape or

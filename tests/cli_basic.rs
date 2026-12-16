@@ -621,6 +621,41 @@ fn heatmap_value_format_flag() {
     }
 }
 
+/// Set H: `--cell-fraction` sets the share of each cell slot a cell fills.
+#[test]
+fn heatmap_cell_fraction_flag() {
+    // Most common rect width in the output: the cells (the file has 40 of one size).
+    let cell_width = |extra: &[&str]| {
+        let path = data("heatmap.tsv");
+        let mut args = vec!["heatmap", &path, "--no-rect-batching"];
+        args.extend_from_slice(extra);
+        let (stdout, stderr, code) = run_with_file(&args);
+        assert_eq!(code, 0, "{stderr}");
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for w in stdout.split(" width=\"").skip(1) {
+            let w = w.split('"').next().unwrap().to_string();
+            match counts.iter_mut().find(|(k, _)| *k == w) {
+                Some(c) => c.1 += 1,
+                None => counts.push((w, 1)),
+            }
+        }
+        counts.sort_by_key(|c| std::cmp::Reverse(c.1));
+        counts[0].0.parse::<f64>().unwrap()
+    };
+    let default = cell_width(&[]);
+    let half = cell_width(&["--cell-fraction", "0.5"]);
+    assert!(
+        (half / default - 0.5 / 0.99).abs() < 0.01,
+        "0.5 should draw cells about half the default width: {half} vs {default}"
+    );
+    for bad in ["0.4", "1.5", "x", "NaN"] {
+        let (_, stderr, code) =
+            run_with_file(&["heatmap", &data("heatmap.tsv"), "--cell-fraction", bad]);
+        assert_ne!(code, 0, "{bad} accepted");
+        assert!(stderr.contains("cell-fraction"), "{bad}: {stderr}");
+    }
+}
+
 #[test]
 fn test_hist2d_svg() {
     let (stdout, stderr, code) = run_with_file(&[

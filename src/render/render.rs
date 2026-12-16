@@ -585,7 +585,11 @@ pub enum Primitive {
         stroke_dasharray: Option<String>,
     },
     /// Struct-of-arrays batch of axis-aligned rectangles, each with its own fill.
-    /// Produced by heatmap/histogram2d renderers.
+    /// Produced by the heatmap and clustermap renderers.
+    ///
+    /// The cells may be painted in any order: the SVG backend groups them by colour even
+    /// where they overlap. Only put cells in one batch if their overlaps are hairlines, such
+    /// as the 0.5 px overlap flush heatmap cells use to hide anti-aliasing seams.
     RectBatch {
         x: Vec<f64>,
         y: Vec<f64>,
@@ -3420,6 +3424,18 @@ fn add_heatmap(heatmap: &Heatmap, scene: &mut Scene, computed: &ComputedLayout) 
     // The first row sets the column count (as in `bounds()`). Cells past it in a
     // longer row are not drawn, and a shorter row leaves its missing cells
     // empty, so a ragged matrix can't index past `x_edges`.
+    // One cell size for the whole grid, chosen from its smallest drawn cell, so
+    // uneven (log or explicit-edge) cells don't mix flush and gapped cells.
+    let min_side = |edges: &[f64], map: &dyn Fn(f64) -> f64| {
+        edges
+            .windows(2)
+            .map(|e| (map(e[1]) - map(e[0])).abs())
+            .filter(|d| d.is_finite())
+            .fold(f64::INFINITY, f64::min)
+    };
+    let min_cell_px =
+        min_side(&x_edges, &|v| computed.map_x(v)).min(min_side(&y_edges, &|v| computed.map_y(v)));
+    let cell_size = heatmap.effective_cell_size(min_cell_px);
     let cell_data: Vec<CellData> = heatmap
         .data
         .iter()
@@ -3434,13 +3450,13 @@ fn add_heatmap(heatmap: &Heatmap, scene: &mut Scene, computed: &ComputedLayout) 
                 let y1 = computed.map_y(y_edges[i]);
                 let full_w = (x1 - x0).abs();
                 let full_h = (y1 - y0).abs();
-                // At cell_size < 1.0 leave a deliberate gap (factor * natural size).
-                // At cell_size = 1.0 add a 0.5 px overlap so SVG anti-aliasing hairlines
-                // between adjacent rects are hidden — same trick used by the colorbar.
-                let (dw, dh) = if heatmap.cell_size >= 1.0 {
+                // Below 1.0 leave a deliberate gap (factor * natural size). At 1.0
+                // add a 0.5 px overlap so anti-aliasing hairlines between adjacent
+                // rects are hidden, the same trick the colorbar uses.
+                let (dw, dh) = if cell_size >= 1.0 {
                     (full_w + 0.5, full_h + 0.5)
                 } else {
-                    (full_w * heatmap.cell_size, full_h * heatmap.cell_size)
+                    (full_w * cell_size, full_h * cell_size)
                 };
                 CellData {
                     x: x0,

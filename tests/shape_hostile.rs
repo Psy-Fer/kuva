@@ -4,7 +4,9 @@
 //! with them.
 
 use kuva::backend::svg::SvgBackend;
-use kuva::plot::{Clustermap, ClustermapNorm, ContourPlot, Heatmap, PhyloTree, Surface3DPlot};
+use kuva::plot::{
+    Clustermap, ClustermapNorm, ContourPlot, Heatmap, PhyloTree, Surface3DPlot, ValueFormat,
+};
 use kuva::render::{layout::Layout, plots::Plot, render::render_multiple};
 
 fn svg(plot: Plot) -> String {
@@ -22,6 +24,7 @@ fn heatmap_rows_longer_or_shorter_than_the_first_render() {
     let plot = Heatmap::new()
         .with_data(data)
         .with_values()
+        .with_value_format(ValueFormat::Fixed(2))
         .with_tooltips()
         .with_x_edges([0.0, 1.0, 2.0, 4.0]);
     let out = svg(Plot::Heatmap(plot));

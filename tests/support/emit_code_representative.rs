@@ -651,6 +651,8 @@ pub fn all_cases() -> Vec<(&'static str, Vec<&'static str>)> {
                 "--values",
                 "--value-format",
                 "fixed:3",
+                "--cell-fraction",
+                "1",
             ],
         ),
         (
