@@ -79,7 +79,17 @@ let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
 
 ## Value overlay
 
-`.with_values()` prints each cell's raw numeric value (formatted to two decimal places) centered inside the cell. Most useful for small grids where the text remains legible.
+`.with_values()` prints each cell's value centred inside the cell. Most useful for small grids where the text remains legible; when the cells are too small for even the smallest text, values are left out.
+
+Values are written with `ValueFormat::Auto` by default: whole numbers without decimals (`3`) and other values with up to two decimals and no trailing zeros (`0.25`, `0.5`). `.with_value_format(...)` picks another format, which tooltips use as well:
+
+| `ValueFormat` | `--value-format` | `3.0` | `0.25` |
+|---|---|---|---|
+| `Auto` (default) | `auto` | `3` | `0.25` |
+| `Fixed(n)` | `fixed:N` | `3.00` (n = 2) | `0.25` (n = 2) |
+| `Integer` | `int` | `3` | `0` |
+
+`Auto` prints values smaller than 0.005 as `0`, so use `Fixed(n)` for small values. Heatmaps before 0.7 always used two decimals, which is `ValueFormat::Fixed(2)`.
 
 ```rust,no_run
 # use kuva::plot::Heatmap;
@@ -285,6 +295,7 @@ Column reordering works the same way via `with_x_categories`. Unlike `with_y_cat
 | `.with_data(rows)` | Set grid data; accepts any numeric iterable of iterables |
 | `.with_color_map(map)` | Color encoding: `Viridis`, `Inferno`, `Grayscale`, or `Custom` (default `Viridis`) |
 | `.with_values()` | Print each cell's value as text inside the cell |
+| `.with_value_format(fmt)` | `ValueFormat::Auto` (default), `Fixed(n)` or `Integer`, for cell values and tooltips |
 | `.with_labels(rows, cols)` | Associate rows and columns with label strings; required before calling `with_y_categories` / `with_x_categories` |
 | `.with_y_categories(order)` | Reorder rows so `order[0]` is at the top; stores `row_labels` bottom-to-top for `Layout::with_y_categories` |
 | `.with_x_categories(order)` | Reorder columns to match `order` (left-to-right); stores `col_labels` in the same order |
@@ -330,6 +341,7 @@ Bacteroidetes  1  262
 |---|---|---|
 | `--colormap <NAME>` | `viridis` | Color map: `viridis`, `inferno`, `grayscale` |
 | `--values` | off | Print numeric values in each cell |
+| `--value-format <FORMAT>` | `auto` | How values are written: `auto`, `int` or `fixed:N` |
 | `--legend <LABEL>` | — | Colour bar title (for example the unit) |
 | `--long-format` | off | Accept `(row, col, value)` triples instead of a wide matrix |
 | `--row-col <COL>` | `0` | Row-label column (with `--long-format`) |

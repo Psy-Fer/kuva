@@ -685,3 +685,66 @@ fn heatmap_infinite_cell_does_not_flatten_the_other_colours() {
     assert_eq!(count(1.0), 2, "{cells:?}");
     assert!(svg.contains(">dB</text>"), "colour bar missing");
 }
+
+fn cell_texts(hm: Heatmap) -> Vec<String> {
+    let plots = vec![Plot::Heatmap(hm)];
+    let layout = Layout::auto_from_plots(&plots);
+    render_multiple(plots, layout)
+        .elements
+        .iter()
+        .filter_map(|p| match p {
+            kuva::render::render::Primitive::Text { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn heatmap_value_format_writes_cells_and_tooltips() {
+    use kuva::plot::ValueFormat;
+    // Integer data (an edit-distance matrix) printed as 3.00 before the
+    // format was configurable. The default now drops the decimals.
+    let data = || vec![vec![0.0, 1.0, 2.0], vec![3.0, 0.25, -0.001]];
+    let t = cell_texts(Heatmap::new().with_data(data()).with_values());
+    for v in ["0", "1", "2", "3", "0.25"] {
+        assert!(t.iter().any(|x| x == v), "{v} missing: {t:?}");
+    }
+    assert!(!t.iter().any(|x| x == "3.00" || x == "-0"), "{t:?}");
+
+    let t = cell_texts(
+        Heatmap::new()
+            .with_data(data())
+            .with_values()
+            .with_value_format(ValueFormat::Fixed(2)),
+    );
+    for v in ["3.00", "0.25", "0.00"] {
+        assert!(t.iter().any(|x| x == v), "{v} missing: {t:?}");
+    }
+    assert!(!t.iter().any(|x| x == "-0.00"), "{t:?}");
+
+    let t = cell_texts(
+        Heatmap::new()
+            .with_data(data())
+            .with_values()
+            .with_value_format(ValueFormat::Integer),
+    );
+    assert!(
+        t.iter().any(|x| x == "3") && !t.iter().any(|x| x == "0.25"),
+        "{t:?}"
+    );
+
+    // Tooltips use the same format.
+    let plots = vec![Plot::Heatmap(
+        Heatmap::new()
+            .with_data(data())
+            .with_labels(
+                vec!["r1".into(), "r2".into()],
+                vec!["a".into(), "b".into(), "c".into()],
+            )
+            .with_tooltips()
+            .with_value_format(ValueFormat::Fixed(1)),
+    )];
+    let layout = Layout::auto_from_plots(&plots);
+    let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
+    assert!(svg.contains("<title>r2, a: 3.0</title>"), "{svg}");
+}

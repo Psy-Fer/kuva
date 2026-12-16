@@ -45,10 +45,9 @@ pub(crate) const SUBTITLE_SIZE_RATIO: f64 = 0.7;
 pub(crate) const SUBTITLE_MUTE: f64 = 0.4;
 
 /// Largest number of decimal places [`TickFormat::Fixed`] and
-/// [`SlopeValueFormat::Fixed`](crate::plot::SlopeValueFormat::Fixed) write. A
-/// larger precision is treated as this one: an `f64` has at most 17
-/// significant digits, and formatting panics above `u16::MAX` places.
-pub const MAX_FIXED_DECIMALS: usize = 30;
+/// [`ValueFormat::Fixed`](crate::plot::ValueFormat::Fixed) write (defined
+/// with `ValueFormat`, which the plot layer owns).
+pub use crate::plot::value_format::MAX_FIXED_DECIMALS;
 
 /// Controls how tick labels are formatted on an axis.
 pub enum TickFormat {

@@ -3,7 +3,7 @@ use kuva::backend::terminal::TerminalBackend;
 use kuva::plot::{
     BrickPlot, Clustermap, ColorMap, FunnelPlot, GanttPlot, Heatmap, NetworkPlot, PieLabelPosition,
     PiePlot, PopulationPyramid, RosePlot, SankeyPlot, StreamgraphPlot, SunburstColorMode,
-    SunburstPlot, TreemapColorMode, TreemapNode, TreemapPlot,
+    SunburstPlot, TreemapColorMode, TreemapNode, TreemapPlot, ValueFormat,
 };
 use kuva::render::layout::Layout;
 use kuva::render::plots::Plot;
@@ -61,10 +61,12 @@ fn clustermap_and_heatmap_auto_contrast_viridis_light_and_dark() {
 
     // Heatmap on Theme::dark(): bright yellow cell must still get black text
     // instead of light theme text_color (#e0e0e0).
+    // Fixed(2) so the values can't be mistaken for colour bar ticks.
     let hm = Heatmap::new()
         .with_data(vec![vec![0.0, 10.0], vec![5.0, 10.0]])
         .with_color_map(ColorMap::Viridis)
-        .with_values();
+        .with_values()
+        .with_value_format(ValueFormat::Fixed(2));
     let plots = vec![Plot::Heatmap(hm)];
     let layout = Layout::auto_from_plots(&plots).with_theme(Theme::dark());
     let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
@@ -180,7 +182,8 @@ fn bw_mode_heatmap_and_clustermap_keep_wcag_contrast() {
     // cells (#000000) must still get white text, not black-on-black.
     let hm = Heatmap::new()
         .with_data(vec![vec![0.0, 10.0], vec![10.0, 0.0]])
-        .with_values();
+        .with_values()
+        .with_value_format(ValueFormat::Fixed(2));
     let plots = vec![Plot::Heatmap(hm)];
     let layout = Layout::auto_from_plots(&plots).with_bw_mode();
     let svg = SvgBackend.render_scene(&render_multiple(plots, layout));

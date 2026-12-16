@@ -3476,7 +3476,12 @@ fn add_heatmap(heatmap: &Heatmap, scene: &mut Scene, computed: &ComputedLayout) 
                 .map(|s| s.as_str())
                 .unwrap_or("");
             let tip = tooltip(heatmap.show_tooltips, &heatmap.tooltip_labels, idx, || {
-                format!("{}, {}: {:.2}", row_label, col_label, value)
+                format!(
+                    "{}, {}: {}",
+                    row_label,
+                    col_label,
+                    heatmap.value_format.format(value)
+                )
             });
             if let Some(ref t) = tip {
                 scene.add(Primitive::GroupStart {
@@ -3538,7 +3543,7 @@ fn add_heatmap(heatmap: &Heatmap, scene: &mut Scene, computed: &ComputedLayout) 
         }
         let values: Vec<String> = cell_data
             .iter()
-            .map(|cd| format!("{:.2}", cd.value))
+            .map(|cd| heatmap.value_format.format(cd.value))
             .collect();
         // Size uniformly to also fit the widest value, and centre on the real cap-height
         // midpoint. If a lone wide value (e.g. one large-magnitude cell in an otherwise
@@ -6547,8 +6552,6 @@ pub fn render_pr(pr: PrPlot, layout: Layout) -> Scene {
 // ── SlopePlot ─────────────────────────────────────────────────────────────────
 
 fn add_slope(sp: &crate::plot::slope::SlopePlot, scene: &mut Scene, computed: &ComputedLayout) {
-    use crate::plot::slope::SlopeValueFormat;
-
     let n = sp.points.len();
     if n == 0 {
         return;
@@ -6637,25 +6640,7 @@ fn add_slope(sp: &crate::plot::slope::SlopePlot, scene: &mut Scene, computed: &C
 
         // Value labels
         if sp.show_values {
-            let fmt_val = |v: f64| -> String {
-                match &sp.value_format {
-                    SlopeValueFormat::Auto => {
-                        if v.fract().abs() < 1e-9 {
-                            format!("{:.0}", v)
-                        } else {
-                            let s = format!("{:.2}", v);
-                            let s = s.trim_end_matches('0');
-                            let s = s.trim_end_matches('.');
-                            s.to_string()
-                        }
-                    }
-                    SlopeValueFormat::Fixed(prec) => {
-                        let prec = (*prec).min(crate::render::layout::MAX_FIXED_DECIMALS);
-                        format!("{:.*}", prec, v)
-                    }
-                    SlopeValueFormat::Integer => format!("{:.0}", v),
-                }
-            };
+            let fmt_val = |v: f64| -> String { sp.value_format.format(v) };
 
             // Labels go on the outer side of each dot (away from the connecting line).
             // Whichever dot is further left gets anchor=End (label extends leftward);

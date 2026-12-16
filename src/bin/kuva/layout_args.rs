@@ -1336,6 +1336,24 @@ fn check_tick_format(s: &str) -> Result<String, String> {
     Ok(s.to_string())
 }
 
+/// Clap value parser for `--value-format`: auto, int or fixed:N (N from 0 to
+/// `MAX_FIXED_DECIMALS`).
+pub fn parse_value_format(s: &str) -> Result<kuva::plot::ValueFormat, String> {
+    use kuva::plot::ValueFormat;
+    use kuva::render::layout::MAX_FIXED_DECIMALS;
+    match s {
+        "auto" => Ok(ValueFormat::Auto),
+        "int" => Ok(ValueFormat::Integer),
+        _ => match s.strip_prefix("fixed:").map(str::parse::<usize>) {
+            Some(Ok(n)) if n <= MAX_FIXED_DECIMALS => Ok(ValueFormat::Fixed(n)),
+            Some(_) => Err(format!(
+                "fixed:N needs N to be a whole number from 0 to {MAX_FIXED_DECIMALS}"
+            )),
+            None => Err(format!("'{s}' is not auto, int or fixed:N")),
+        },
+    }
+}
+
 /// Parse a tick format string from the CLI.
 /// Accepted values: auto, int, sci, percent, fixed:N
 fn parse_tick_format(s: &str) -> Option<TickFormat> {

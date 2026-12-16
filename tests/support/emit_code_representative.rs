@@ -644,6 +644,16 @@ pub fn all_cases() -> Vec<(&'static str, Vec<&'static str>)> {
             ],
         ),
         (
+            "heatmap_value_format",
+            vec![
+                "heatmap",
+                "examples/data/heatmap.tsv",
+                "--values",
+                "--value-format",
+                "fixed:3",
+            ],
+        ),
+        (
             "clustermap_annotated",
             vec![
                 "clustermap",

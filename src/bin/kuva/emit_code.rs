@@ -1558,7 +1558,7 @@ use kuva::plot::bump::{BumpSeries, BumpTieBreak, CurveStyle};
 use kuva::plot::radar::{RadarReference, RadarSeries};
 use kuva::plot::waterfall::{WaterfallBar, WaterfallKind};
 use kuva::plot::{BumpPlot, ForestPlot, ForestRow, RadarPlot};
-use kuva::plot::{SlopePlot, SlopePoint, SlopeValueFormat, WaterfallPlot};
+use kuva::plot::{SlopePlot, SlopePoint, SlopeValueFormat, ValueFormat, WaterfallPlot};
 
 fn emit_radar_series(s: &RadarSeries) -> Vec<String> {
     let values = s
@@ -1821,11 +1821,13 @@ pub fn emit_forest_plot(p: &ForestPlot) -> String {
     chain("ForestPlot::new()", frags)
 }
 
-fn slope_value_format_ctor(fmt: &SlopeValueFormat) -> String {
+/// `fmt` as Rust source, spelled through `type_name` (`ValueFormat`, or
+/// `SlopeValueFormat` in slope chains, which import that name).
+fn value_format_ctor(fmt: &ValueFormat, type_name: &str) -> String {
     match fmt {
-        SlopeValueFormat::Auto => "SlopeValueFormat::Auto".to_string(),
-        SlopeValueFormat::Fixed(n) => format!("SlopeValueFormat::Fixed({n})"),
-        SlopeValueFormat::Integer => "SlopeValueFormat::Integer".to_string(),
+        ValueFormat::Auto => format!("{type_name}::Auto"),
+        ValueFormat::Fixed(n) => format!("{type_name}::Fixed({n})"),
+        ValueFormat::Integer => format!("{type_name}::Integer"),
     }
 }
 
@@ -1892,7 +1894,7 @@ pub fn emit_slope_plot(p: &SlopePlot) -> String {
     if !matches!(p.value_format, SlopeValueFormat::Auto) {
         frags.push(format!(
             ".with_value_format({})",
-            slope_value_format_ctor(&p.value_format)
+            value_format_ctor(&p.value_format, "SlopeValueFormat")
         ));
     }
     if let Some(ref label) = p.legend_label {
@@ -4167,6 +4169,12 @@ pub fn emit_heatmap_plot(p: &Heatmap) -> String {
     }
     if p.show_values {
         frags.push(".with_values()".to_string());
+    }
+    if p.value_format != ValueFormat::Auto {
+        frags.push(format!(
+            ".with_value_format({})",
+            value_format_ctor(&p.value_format, "ValueFormat")
+        ));
     }
     if let Some(ref label) = p.legend_label {
         frags.push(format!(".with_legend({})", str_lit(label)));

@@ -1,13 +1,7 @@
-/// How to format value labels next to dots in a SlopePlot.
-pub enum SlopeValueFormat {
-    /// Smart default: integers as "5", minimal decimals, scientific for extremes.
-    Auto,
-    /// Exactly `n` decimal places, at most
-    /// [`MAX_FIXED_DECIMALS`](crate::render::layout::MAX_FIXED_DECIMALS).
-    Fixed(usize),
-    /// Round to the nearest integer.
-    Integer,
-}
+/// How to format value labels next to dots in a SlopePlot. The same type as
+/// [`ValueFormat`](crate::plot::ValueFormat), which heatmaps also use; the
+/// old name is kept so existing code compiles.
+pub type SlopeValueFormat = crate::plot::value_format::ValueFormat;
 
 /// A single row in a slope / dumbbell chart.
 pub struct SlopePoint {

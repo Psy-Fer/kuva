@@ -10,7 +10,7 @@ By default, the segment and dots are coloured **green** when the value increases
 
 Slope charts are a compact alternative to grouped bar charts when you want to emphasise change rather than absolute magnitude.
 
-**Import path:** `kuva::plot::slope::{SlopePlot, SlopePoint, SlopeValueFormat}`
+**Import path:** `kuva::plot::slope::{SlopePlot, SlopePoint, SlopeValueFormat}` (`SlopeValueFormat` is another name for `kuva::plot::ValueFormat`, which heatmaps also use)
 
 ---
 
@@ -159,6 +159,8 @@ let sp = SlopePlot::new()
 | `Auto` | Integers displayed without decimal point; trailing zeros stripped for floats. |
 | `Fixed(n)` | Exactly `n` decimal places. |
 | `Integer` | Round to the nearest integer (`{:.0}` format). |
+
+In every format, a value that rounds to zero prints without a minus sign (`0`, not `-0`).
 
 **See also:** [Lollipop Chart](./lollipop.md) for ranked single-value comparisons, [Bump Chart](./bump.md) for rank change across more than two time points, [Parallel Coordinates](./parallel.md) for more than two dimensions.
 

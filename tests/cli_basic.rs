@@ -595,6 +595,33 @@ fn test_heatmap_svg() {
 }
 
 #[test]
+fn heatmap_value_format_flag() {
+    let run = |fmt: &str| {
+        run_with_file(&[
+            "heatmap",
+            &data("heatmap.tsv"),
+            "--values",
+            "--value-format",
+            fmt,
+        ])
+    };
+    let (stdout, stderr, code) = run("fixed:3");
+    assert_eq!(code, 0, "{stderr}");
+    // TP53's first values are -3.38 and 0.5 in the file.
+    assert!(stdout.contains(">-3.380</text>") && stdout.contains(">0.500</text>"));
+    let (stdout, _, code) = run("int");
+    assert_eq!(code, 0);
+    assert!(stdout.contains(">-3</text>") && !stdout.contains(">-3.38</text>"));
+    let (stdout, _, _) = run("auto");
+    assert!(stdout.contains(">-3.38</text>") && stdout.contains(">0.5</text>"));
+    for bad in ["fixed:x", "fixed:31", "hex"] {
+        let (_, stderr, code) = run(bad);
+        assert_ne!(code, 0, "{bad} accepted");
+        assert!(stderr.contains("value-format"), "{bad}: {stderr}");
+    }
+}
+
+#[test]
 fn test_hist2d_svg() {
     let (stdout, stderr, code) = run_with_file(&[
         "hist2d",

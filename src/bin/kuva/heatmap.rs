@@ -8,7 +8,9 @@ use kuva::render::render::render_multiple;
 use std::collections::BTreeMap;
 
 use crate::data::{ColSpec, DataTable, InputArgs};
-use crate::layout_args::{apply_axis_args, apply_base_args, AxisArgs, BaseArgs};
+use crate::layout_args::{
+    apply_axis_args, apply_base_args, parse_value_format, AxisArgs, BaseArgs,
+};
 use crate::output::write_output;
 
 /// Heatmap from a wide matrix (first column as row labels).
@@ -21,6 +23,11 @@ pub struct HeatmapArgs {
     /// Print numeric values in each cell.
     #[arg(long)]
     pub values: bool,
+
+    /// How values are written in cells and tooltips: auto (default: 3, 0.25),
+    /// int, or fixed:N for N decimals (fixed:2 gives 3.00).
+    #[arg(long, value_name = "FORMAT", value_parser = parse_value_format)]
+    pub value_format: Option<kuva::plot::ValueFormat>,
 
     /// Show a color bar legend with this label.
     #[arg(long)]
@@ -186,16 +193,23 @@ pub fn run(args: HeatmapArgs) -> Result<(), String> {
     if args.values {
         plot = plot.with_values();
     }
+    if let Some(format) = args.value_format {
+        plot = plot.with_value_format(format);
+    }
     if let Some(ref label) = args.legend {
         plot = plot.with_legend(label.clone());
     }
 
     #[cfg(feature = "emit_code")]
     if args.base.emit_code {
+        let mut uses = vec!["kuva::plot::Heatmap", "kuva::plot::ColorMap"];
+        if plot.value_format != kuva::plot::ValueFormat::Auto {
+            uses.push("kuva::plot::ValueFormat");
+        }
         print!(
             "{}",
             crate::emit_code::assemble(
-                &["kuva::plot::Heatmap", "kuva::plot::ColorMap"],
+                &uses,
                 "Heatmap",
                 &[crate::emit_code::emit_heatmap_plot(&plot)],
                 &args.base,

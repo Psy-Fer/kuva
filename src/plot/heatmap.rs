@@ -1,4 +1,5 @@
 pub use crate::plot::colormap::ColorMap;
+use crate::plot::value_format::ValueFormat;
 
 /// Builder for a heatmap.
 ///
@@ -95,6 +96,9 @@ pub struct Heatmap {
     pub color_map: ColorMap,
     /// When `true`, each cell displays its raw numeric value as text.
     pub show_values: bool,
+    /// How cell values are written in the cells and tooltips. Default
+    /// [`ValueFormat::Auto`].
+    pub value_format: ValueFormat,
     /// Colour bar title, set by [`Heatmap::with_legend`].
     pub legend_label: Option<String>,
     pub show_tooltips: bool,
@@ -135,6 +139,7 @@ impl Heatmap {
             col_labels: None,
             color_map: ColorMap::Viridis,
             show_values: false,
+            value_format: ValueFormat::Auto,
             legend_label: None,
             show_tooltips: false,
             tooltip_labels: None,
@@ -320,10 +325,29 @@ impl Heatmap {
 
     /// Overlay numeric values inside each cell.
     ///
-    /// Values are formatted to two decimal places and centered in the cell.
-    /// Most useful for small grids where the text remains legible.
+    /// Values are centred in the cell and written with the
+    /// [`value format`](Self::with_value_format), by default whole numbers as
+    /// `3` and others with up to two decimals (`0.25`). The text is sized to
+    /// fit the cells and left out when the cells are too small to hold it.
     pub fn with_values(mut self) -> Self {
         self.show_values = true;
+        self
+    }
+
+    /// How cell values are written, in the cells (with
+    /// [`with_values`](Self::with_values)) and in tooltips. Default
+    /// [`ValueFormat::Auto`]; `ValueFormat::Fixed(2)` gives the two decimals
+    /// heatmaps printed before 0.7.
+    ///
+    /// ```rust,no_run
+    /// # use kuva::plot::{Heatmap, ValueFormat};
+    /// let heatmap = Heatmap::new()
+    ///     .with_data(vec![vec![1.0, 2.0], vec![3.0, 4.0]])
+    ///     .with_values()
+    ///     .with_value_format(ValueFormat::Integer);
+    /// ```
+    pub fn with_value_format(mut self, format: ValueFormat) -> Self {
+        self.value_format = format;
         self
     }
 

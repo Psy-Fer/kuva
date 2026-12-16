@@ -157,6 +157,7 @@ pub use crate::plot::{
     UpSetIntersection,
     UpSetPlot,
     UpSetSort,
+    ValueFormat,
     VennOverlap,
     VennPlot,
     VennSet,
