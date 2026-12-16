@@ -767,11 +767,10 @@ impl Plot {
                     let mut data_min = f64::INFINITY;
                     let mut data_max = f64::NEG_INFINITY;
                     for g in &bp.groups {
-                        if g.values.is_empty() {
+                        let vals = g.sorted_finite();
+                        if vals.is_empty() {
                             continue;
                         }
-                        let mut vals = g.values.clone();
-                        vals.sort_by(|a, b| a.total_cmp(b));
                         let q1 = render_utils::percentile(&vals, 25.0);
                         let q3 = render_utils::percentile(&vals, 75.0);
                         let iqr = q3 - q1;
@@ -779,6 +778,14 @@ impl Plot {
                         let hi = q3 + 1.5 * iqr;
                         data_min = data_min.min(lo);
                         data_max = data_max.max(hi);
+                        // The mean can lie outside the fences when outliers pull it.
+                        if let Some(m) = g.mean().filter(|_| bp.show_mean) {
+                            data_min = data_min.min(m);
+                            data_max = data_max.max(m);
+                        }
+                    }
+                    if !data_min.is_finite() || !data_max.is_finite() {
+                        return None;
                     }
 
                     if bp.horizontal {

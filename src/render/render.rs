@@ -2589,11 +2589,54 @@ fn add_histogram2d(hist2d: &Histogram2D, scene: &mut Scene, computed: &ComputedL
     }
 }
 
+/// The mean diamond for box and violin plots: the median line's colour over a slightly
+/// larger diamond in the group colour, so it shows inside and outside the shape. Its
+/// size follows the shape's width in pixels (`span_px`), capped so it stays a marker.
+fn draw_mean_marker(
+    scene: &mut Scene,
+    computed: &ComputedLayout,
+    cx: f64,
+    cy: f64,
+    span_px: f64,
+    color: &str,
+) {
+    let r = (span_px * 0.12).clamp(2.5, 5.0);
+    let edge = if computed.bw_mode {
+        "#1a1a1a".to_string()
+    } else {
+        Color::from(color).to_svg_string()
+    };
+    draw_marker(
+        scene,
+        MarkerShape::Diamond,
+        cx,
+        cy,
+        r + 1.2,
+        &edge,
+        None,
+        None,
+        None,
+    );
+    let fill = Color::from(&computed.theme.box_median).to_svg_string();
+    draw_marker(
+        scene,
+        MarkerShape::Diamond,
+        cx,
+        cy,
+        r,
+        &fill,
+        None,
+        None,
+        None,
+    );
+}
+
 fn add_boxplot(boxplot: &BoxPlot, scene: &mut Scene, computed: &ComputedLayout) {
     let theme = &computed.theme;
 
     for (i, group) in boxplot.groups.iter().enumerate() {
-        if group.values.is_empty() {
+        let sorted = group.sorted_finite();
+        if sorted.is_empty() {
             continue;
         }
 
@@ -2602,9 +2645,6 @@ fn add_boxplot(boxplot: &BoxPlot, scene: &mut Scene, computed: &ComputedLayout) 
             .as_ref()
             .and_then(|c| c.get(i).map(|s| s.as_str()))
             .unwrap_or(&boxplot.color);
-
-        let mut sorted = group.values.clone();
-        sorted.sort_by(|a, b| a.total_cmp(b));
 
         let q1 = percentile(&sorted, 25.0); // Q1
         let q2 = percentile(&sorted, 50.0); // median
@@ -2801,6 +2841,22 @@ fn add_boxplot(boxplot: &BoxPlot, scene: &mut Scene, computed: &ComputedLayout) 
                     stroke_width: 1.0,
                     stroke_dasharray: None,
                 });
+            }
+        }
+
+        if boxplot.show_mean {
+            if let Some(mean) = group.mean() {
+                let (cx, cy) = if boxplot.horizontal {
+                    (computed.map_x(mean), computed.map_y(cat))
+                } else {
+                    (computed.map_x(cat), computed.map_y(mean))
+                };
+                let box_px = if boxplot.horizontal {
+                    (computed.map_y(cat - w) - computed.map_y(cat + w)).abs()
+                } else {
+                    (computed.map_x(cat + w) - computed.map_x(cat - w)).abs()
+                };
+                draw_mean_marker(scene, computed, cx, cy, box_px, color);
             }
         }
     }

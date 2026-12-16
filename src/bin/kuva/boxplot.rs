@@ -50,6 +50,10 @@ pub struct BoxArgs {
     #[arg(long)]
     pub horizontal: bool,
 
+    /// Mark the mean of each group with a diamond.
+    #[arg(long)]
+    pub show_mean: bool,
+
     #[command(flatten)]
     pub input: InputArgs,
 
@@ -94,6 +98,9 @@ pub fn run(args: BoxArgs) -> Result<(), String> {
             plot = plot.with_swarm_overlay();
         } else if args.overlay_points {
             plot = plot.with_strip(0.3);
+        }
+        if args.show_mean {
+            plot = plot.with_show_mean(true);
         }
         if args.horizontal {
             plot = plot.with_horizontal(true);
@@ -162,6 +169,9 @@ pub fn run(args: BoxArgs) -> Result<(), String> {
         plot = plot.with_strip(0.3);
     }
 
+    if args.show_mean {
+        plot = plot.with_show_mean(true);
+    }
     if args.horizontal {
         plot = plot.with_horizontal(true);
     }

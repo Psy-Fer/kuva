@@ -651,6 +651,9 @@ pub fn emit_boxplot(p: &BoxPlot) -> String {
     if p.horizontal {
         frags.push(".with_horizontal(true)".to_string());
     }
+    if p.show_mean {
+        frags.push(".with_show_mean(true)".to_string());
+    }
     if p.notch {
         frags.push(".with_notch(true)".to_string());
         if (p.notch_depth - 0.3).abs() > f64::EPSILON {

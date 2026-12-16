@@ -414,6 +414,31 @@ fn test_box_svg() {
     assert!(stdout.starts_with("<svg"), "output should start with <svg");
 }
 
+/// Set A: `--show-mean` adds one mean diamond per group.
+#[test]
+fn box_show_mean_flag() {
+    let run = |extra: &[&str]| {
+        let path = data("samples.tsv");
+        let mut args = vec![
+            "box",
+            &path,
+            "--group-col",
+            "group",
+            "--value-col",
+            "expression",
+        ];
+        args.extend_from_slice(extra);
+        let (stdout, stderr, code) = run_with_file(&args);
+        assert_eq!(code, 0, "{stderr}");
+        // Diamonds are the only paths drawn as `M x,y L x,y ...`.
+        stdout.matches("<path d=\"M").count() - stdout.matches("<path d=\"M ").count()
+    };
+    let without = run(&[]);
+    let with = run(&["--show-mean"]);
+    assert!(with > without, "no mean markers: {with} vs {without}");
+    assert_eq!((with - without) % 2, 0, "an edge and a fill per group");
+}
+
 #[test]
 fn test_violin_svg() {
     let (stdout, stderr, code) = run_with_file(&[

@@ -73,6 +73,7 @@ pub fn all_cases() -> Vec<(&'static str, Vec<&'static str>)> {
                 "group",
                 "--value-col",
                 "value",
+                "--show-mean",
             ],
         ),
         (

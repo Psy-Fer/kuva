@@ -46,7 +46,18 @@ std::fs::write("boxplot.svg", svg).unwrap();
 | Lower whisker | Smallest value ≥ Q1 − 1.5×IQR |
 | Upper whisker | Largest value ≤ Q3 + 1.5×IQR |
 
-Values outside the whisker range are not drawn automatically — use an [overlay](#point-overlays) to show them.
+Values outside the whisker range are not drawn automatically — use an [overlay](#point-overlays) to show them. NaN and infinite values are left out of the statistics.
+
+### Mean marker
+
+`.with_show_mean(true)` marks the mean of each group with a diamond, drawn in the median line's colour with an edge in the box colour. With skewed data the mean can lie well away from the median, or outside the box, and the axis range is widened to keep it in view.
+
+```rust,no_run
+# use kuva::plot::BoxPlot;
+let plot = BoxPlot::new()
+    .with_group("Skewed", vec![1.0, 2.0, 3.0, 4.0, 20.0])
+    .with_show_mean(true);
+```
 
 ---
 
@@ -186,6 +197,7 @@ let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
 | `.with_overlay_color(s)` | Color for overlay points (default `"rgba(0,0,0,0.45)"`) |
 | `.with_overlay_size(r)` | Radius of overlay points in pixels (default `3.0`) |
 | `.with_horizontal(bool)` | Rotate chart: categories on Y-axis, values on X-axis (default `false`) |
+| `.with_show_mean(bool)` | Mark each group's mean with a diamond (default `false`) |
 
 **See also:** [Violin Plot](./violin.md) for the full density shape, [Raincloud Plot](./raincloud.md) for box + density + points combined, [Strip Plot](./strip.md) for the raw points alone.
 
@@ -207,6 +219,7 @@ Box-and-whisker plot. Groups are taken from one column; values from another.
 | `--overlay-points` | off | Overlay individual points as a jittered strip |
 | `--overlay-swarm` | off | Overlay individual points as a non-overlapping beeswarm |
 | `--horizontal` | off | Render groups on the Y-axis, values on the X-axis |
+| `--show-mean` | off | Mark each group's mean with a diamond |
 | `--signif <A,B,P>` | — | Significance bracket between groups A and B with p-value P, labelled with stars by default. A and B are group labels, or `#i` for a zero-based group index; a non-numeric P is drawn verbatim. Repeatable; brackets stack above the data and the value axis grows to fit. See [Significance Brackets](../reference/significance.md) |
 | `--signif-format <STYLE>` | `stars` | Bracket label style: `stars` (`*`–`****`, `ns`), `p` (`p = 0.023`), or `both` |
 

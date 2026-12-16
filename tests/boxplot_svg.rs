@@ -298,3 +298,140 @@ fn test_boxplot_notch_width_scales_vertical_span() {
          narrow_span={narrow_span:.2}, wide_span={wide_span:.2}"
     );
 }
+
+/// Centres `(cx, cy)` of the diamond markers filled with `fill`, read from their path:
+/// `M cx,cy-s L cx+s,cy ...`.
+fn diamond_centres(svg: &str, fill: &str) -> Vec<(f64, f64)> {
+    svg.split("<path d=\"M")
+        .skip(1)
+        .map(|p| p.split("/>").next().unwrap_or(""))
+        .filter(|p| p.contains(&format!("fill=\"{fill}\"")))
+        .filter_map(|p| {
+            let d = p.split('"').next()?;
+            let mut pts = d.split(" L").map(|pt| {
+                let mut xy = pt.trim().trim_end_matches(" Z").split(',');
+                (
+                    xy.next()?.parse::<f64>().ok()?,
+                    xy.next()?.parse::<f64>().ok()?,
+                )
+                    .into()
+            });
+            let first: Option<(f64, f64)> = pts.next()?;
+            let second: Option<(f64, f64)> = pts.next()?;
+            Some((first?.0, second?.1))
+        })
+        .collect()
+}
+
+/// Set A: `with_show_mean` marks each group's mean (of its finite values) with a
+/// diamond, here well above the median of a skewed group.
+#[test]
+fn box_mean_marker_sits_at_the_mean() {
+    use kuva::render::layout::ComputedLayout;
+    for horizontal in [false, true] {
+        let make = |show: bool| {
+            BoxPlot::new()
+                .with_group("skewed", vec![1.0, 2.0, 3.0, 4.0, 20.0])
+                .with_group("with NaN", vec![2.0, f64::NAN, 4.0, 6.0])
+                .with_color("#336699")
+                .with_horizontal(horizontal)
+                .with_show_mean(show)
+        };
+        let plots = vec![Plot::Box(make(true))];
+        let layout = Layout::auto_from_plots(&plots);
+        let computed = ComputedLayout::from_layout(&layout);
+        let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
+        if !horizontal {
+            common::write_test_output("test_outputs/boxplot_show_mean.svg", &svg).unwrap();
+        }
+
+        let inner = diamond_centres(&svg, "#ffffff");
+        let edge = diamond_centres(&svg, "#336699");
+        assert_eq!(inner.len(), 2, "one diamond per group: {svg}");
+        assert_eq!(edge.len(), 2, "each with an edge in the box colour");
+        // Means: 30 / 5 = 6, and (2 + 4 + 6) / 3 = 4 with the NaN left out.
+        for (k, mean) in [(0, 6.0), (1, 4.0)] {
+            let (cx, cy) = inner[k];
+            let cat = k as f64 + 1.0;
+            let (want_x, want_y) = if horizontal {
+                (computed.map_x(mean), computed.map_y(cat))
+            } else {
+                (computed.map_x(cat), computed.map_y(mean))
+            };
+            assert!(
+                (cx - want_x).abs() < 0.02 && (cy - want_y).abs() < 0.02,
+                "horizontal={horizontal} group {k}: ({cx}, {cy}), want ({want_x}, {want_y})"
+            );
+        }
+
+        let off = SvgBackend.render_scene(&render_multiple(
+            vec![Plot::Box(make(false))],
+            Layout::auto_from_plots(&[Plot::Box(make(false))]),
+        ));
+        assert!(
+            diamond_centres(&off, "#ffffff").is_empty(),
+            "off by default"
+        );
+    }
+}
+
+/// The axis range takes in the mean when it is shown: here the fences are both 0
+/// and the mean is 200.
+#[test]
+fn box_range_includes_a_shown_mean() {
+    let make = |show: bool| {
+        Plot::Box(
+            BoxPlot::new()
+                .with_group("a", vec![0.0, 0.0, 0.0, 0.0, 1000.0])
+                .with_show_mean(show),
+        )
+    };
+    let (_, (_, hi)) = make(true).bounds().unwrap();
+    assert!(hi >= 200.0, "range should reach the mean: {hi}");
+    let (_, (_, hi_off)) = make(false).bounds().unwrap();
+    assert!(hi_off < 200.0, "no mean, no extension: {hi_off}");
+}
+
+/// NaN and infinite values are left out of the box statistics and the range.
+#[test]
+fn box_ignores_non_finite_values() {
+    let clean = BoxPlot::new().with_group("a", vec![1.0, 2.0, 3.0, 4.0, 5.0]);
+    let dirty = BoxPlot::new().with_group(
+        "a",
+        vec![
+            1.0,
+            f64::NAN,
+            2.0,
+            3.0,
+            f64::INFINITY,
+            4.0,
+            5.0,
+            f64::NEG_INFINITY,
+        ],
+    );
+    let render = |b: BoxPlot| {
+        let plots = vec![Plot::Box(b)];
+        let layout = Layout::auto_from_plots(&plots);
+        SvgBackend.render_scene(&render_multiple(plots, layout))
+    };
+    assert_eq!(
+        Plot::Box(BoxPlot::new().with_group("a", vec![1.0, 2.0, 3.0, 4.0, 5.0])).bounds(),
+        Plot::Box(BoxPlot::new().with_group(
+            "a",
+            vec![
+                1.0,
+                f64::NAN,
+                2.0,
+                3.0,
+                f64::INFINITY,
+                4.0,
+                5.0,
+                f64::NEG_INFINITY
+            ],
+        ))
+        .bounds()
+    );
+    assert_eq!(render(clean), render(dirty), "same drawing");
+    let only_nan = Plot::Box(BoxPlot::new().with_group("a", vec![f64::NAN]));
+    assert_eq!(only_nan.bounds(), None);
+}

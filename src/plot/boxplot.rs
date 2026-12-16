@@ -55,12 +55,39 @@ pub struct BoxPlot {
     /// and below the median (default `0.4`). `1.0` uses the McGill et al.
     /// formula unscaled.
     pub notch_width: f64,
+    /// Draw a diamond at the mean of each group; see [`BoxPlot::with_show_mean`].
+    pub show_mean: bool,
 }
 
 /// A single group (one box) with a category label and raw values.
 pub struct BoxGroup {
     pub label: String,
     pub values: Vec<f64>,
+}
+
+impl BoxGroup {
+    /// The group's finite values, sorted. NaN and infinite values are left out of
+    /// the box statistics.
+    pub fn sorted_finite(&self) -> Vec<f64> {
+        let mut v: Vec<f64> = self
+            .values
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .collect();
+        v.sort_by(f64::total_cmp);
+        v
+    }
+
+    /// Mean of the group's finite values, or `None` if it has none.
+    pub fn mean(&self) -> Option<f64> {
+        let (sum, n) = self
+            .values
+            .iter()
+            .filter(|v| v.is_finite())
+            .fold((0.0, 0usize), |(s, n), v| (s + v, n + 1));
+        (n > 0).then(|| sum / n as f64)
+    }
 }
 
 impl Default for BoxPlot {
@@ -89,6 +116,7 @@ impl BoxPlot {
             notch: false,
             notch_depth: 0.3,
             notch_width: 0.4,
+            show_mean: false,
         }
     }
 
@@ -245,6 +273,24 @@ impl BoxPlot {
     /// small `n`, since the clamp only guarantees it won't cross it.
     pub fn with_notch_width(mut self, scale: f64) -> Self {
         self.notch_width = scale.max(0.0);
+        self
+    }
+
+    /// Mark the mean of each group with a diamond (default `false`).
+    ///
+    /// The mean is taken over the group's finite values. The diamond is drawn in
+    /// the median line's colour with an edge in the box colour, so it shows both
+    /// inside the box and outside it (with skewed data the mean can fall outside
+    /// the box).
+    ///
+    /// ```rust,no_run
+    /// # use kuva::plot::BoxPlot;
+    /// let plot = BoxPlot::new()
+    ///     .with_group("A", vec![1.0, 2.0, 2.5, 3.0, 9.0])
+    ///     .with_show_mean(true);
+    /// ```
+    pub fn with_show_mean(mut self, show: bool) -> Self {
+        self.show_mean = show;
         self
     }
 }
