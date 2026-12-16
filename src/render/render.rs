@@ -9931,6 +9931,31 @@ fn dasharray_cycle_length(dasharray: &str) -> f64 {
         .sum()
 }
 
+/// Swatches with less contrast than this against what they are drawn on get an outline.
+/// Yellow (`#ffff00`) on white is about 1.07:1, light grey (`#dddddd`) about 1.36:1.
+const SWATCH_OUTLINE_BELOW_CONTRAST: f64 = 1.5;
+
+/// The outline colour for a legend swatch drawn in `drawn`, or `None` when the swatch
+/// stands out well enough on its own. A swatch is checked against the legend box fill and
+/// the page background (a legend drawn without a box sits on the page), and one too close
+/// to either gets a grey halfway between the text colour and that background. Colours kuva
+/// can't parse, and the alpha of translucent ones, are not considered.
+fn legend_swatch_outline(computed: &ComputedLayout, drawn: &Color) -> Option<Color> {
+    let lum = Color::relative_luminance(drawn.to_rgb()?);
+    let text = Color::from(&computed.theme.text_color).to_rgb()?;
+    [&computed.theme.legend_bg, &computed.theme.background]
+        .into_iter()
+        .filter_map(|bg| Color::from(bg).to_rgb())
+        .find(|&bg| {
+            Color::contrast_ratio(lum, Color::relative_luminance(bg))
+                < SWATCH_OUTLINE_BELOW_CONTRAST
+        })
+        .map(|bg| {
+            let (r, g, b) = Color::composite_over(text, bg, 0.5);
+            Color::Rgb(r, g, b)
+        })
+}
+
 fn render_legend_entry(
     entry: &LegendEntry,
     scene: &mut Scene,
@@ -9958,6 +9983,8 @@ fn render_legend_entry(
         bold: false,
         color: None,
     });
+    // Width of the outline drawn around a swatch too close to the background.
+    let outline_w = computed.axis_stroke_width;
     match entry.shape {
         LegendShape::Rect => {
             let sx = legend_x + computed.legend_swatch_x;
@@ -9979,25 +10006,28 @@ fn render_legend_entry(
                 });
                 register_pattern(scene, pattern);
                 let pid = pattern.id();
+                let outline = legend_swatch_outline(computed, &Color::from(grey));
                 scene.add(Primitive::Rect {
                     x: sx,
                     y: sy,
                     width: sw,
                     height: sh,
                     fill: Color::from(&format!("url(#{pid})")),
-                    stroke: None,
-                    stroke_width: None,
+                    stroke_width: outline.as_ref().map(|_| outline_w),
+                    stroke: outline,
                     opacity: None,
                 });
             } else {
+                let fill = Color::from(&entry.color);
+                let outline = legend_swatch_outline(computed, &fill);
                 scene.add(Primitive::Rect {
                     x: sx,
                     y: sy,
                     width: sw,
                     height: sh,
-                    fill: Color::from(&entry.color),
-                    stroke: None,
-                    stroke_width: None,
+                    fill,
+                    stroke_width: outline.as_ref().map(|_| outline_w),
+                    stroke: outline,
                     opacity: None,
                 });
             }
@@ -10024,13 +10054,30 @@ fn render_legend_entry(
                     .min(max_swatch.max(computed.legend_swatch_size)),
                 None => computed.legend_swatch_size,
             };
+            let (x1, x2) = (
+                legend_x + computed.legend_swatch_x,
+                legend_x + computed.legend_swatch_x + swatch_len,
+            );
+            let line_w = computed.axis_stroke_width * 2.0;
+            // A line has no edge to stroke, so the outline is a wider line underneath.
+            if let Some(outline) = legend_swatch_outline(computed, &stroke) {
+                scene.add(Primitive::Line {
+                    x1,
+                    y1: swatch_cy,
+                    x2,
+                    y2: swatch_cy,
+                    stroke: outline,
+                    stroke_width: line_w + 2.0 * outline_w,
+                    stroke_dasharray: dasharray.clone(),
+                });
+            }
             scene.add(Primitive::Line {
-                x1: legend_x + computed.legend_swatch_x,
+                x1,
                 y1: swatch_cy,
-                x2: legend_x + computed.legend_swatch_x + swatch_len,
+                x2,
                 y2: swatch_cy,
                 stroke,
-                stroke_width: computed.axis_stroke_width * 2.0,
+                stroke_width: line_w,
                 stroke_dasharray: dasharray,
             });
         }
@@ -10040,14 +10087,15 @@ fn render_legend_entry(
             } else {
                 Color::from(&entry.color)
             };
+            let outline = legend_swatch_outline(computed, &fill);
             scene.add(Primitive::Circle {
                 cx: legend_x + computed.legend_swatch_x + computed.legend_swatch_r,
                 cy: swatch_cy,
                 r: computed.legend_swatch_r,
                 fill,
                 fill_opacity: None,
-                stroke: None,
-                stroke_width: None,
+                stroke_width: outline.as_ref().map(|_| outline_w),
+                stroke: outline,
             });
         }
         LegendShape::Marker(marker) => {
@@ -10061,10 +10109,28 @@ fn render_legend_entry(
             } else {
                 marker
             };
+            let cx = legend_x + computed.legend_swatch_x + computed.legend_swatch_r;
+            // `draw_marker` strokes only circles, so the outline is the same marker drawn
+            // larger underneath. Cross and plus are lines: theirs only lengthens the arms.
+            if let Some(outline) = legend_swatch_outline(computed, &Color::from(color)) {
+                let mut halo = String::new();
+                outline.write_svg(&mut halo);
+                draw_marker(
+                    scene,
+                    effective_marker,
+                    cx,
+                    swatch_cy,
+                    computed.legend_swatch_r + outline_w,
+                    &halo,
+                    None,
+                    None,
+                    None,
+                );
+            }
             draw_marker(
                 scene,
                 effective_marker,
-                legend_x + computed.legend_swatch_x + computed.legend_swatch_r,
+                cx,
                 swatch_cy,
                 computed.legend_swatch_r,
                 color,
@@ -10080,14 +10146,15 @@ fn render_legend_entry(
             } else {
                 Color::from(&entry.color)
             };
+            let outline = legend_swatch_outline(computed, &fill);
             scene.add(Primitive::Circle {
                 cx: legend_x + computed.legend_swatch_x + computed.legend_swatch_r,
                 cy: swatch_cy,
                 r: draw_r,
                 fill,
                 fill_opacity: None,
-                stroke: None,
-                stroke_width: None,
+                stroke_width: outline.as_ref().map(|_| outline_w),
+                stroke: outline,
             });
         }
     }

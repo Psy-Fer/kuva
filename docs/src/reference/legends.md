@@ -216,6 +216,14 @@ let layout = Layout::auto_from_plots(&plots)
 
 ---
 
+### Light swatches
+
+A swatch drawn in a colour close to what it sits on, such as a white line or a pale yellow bar in a white legend box, gets a thin grey outline so it stays visible. The check is the WCAG contrast ratio between the swatch colour and the legend box fill or the page background: under 1.5:1 the swatch is outlined. Yellow (`#ffff00`) on white is about 1.07:1 and light grey (`#dddddd`) about 1.36:1, while ordinary palette colours are well above the cutoff and are drawn as before. On the dark theme it works the other way round, outlining near-black swatches.
+
+Lines get a wider grey line underneath and markers a slightly larger grey copy underneath. For the cross and plus markers this only lengthens the arms. In black-and-white mode the check uses the grey that is actually drawn. Colours kuva can't parse are not outlined, and the alpha of a translucent colour is ignored. The check doesn't look at plot data under a legend placed inside the plot area.
+
+---
+
 ### Legend title
 
 `.with_legend_title(s)` renders a bold header row above all entries.
