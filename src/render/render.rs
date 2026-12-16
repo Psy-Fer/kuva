@@ -2646,20 +2646,12 @@ fn add_boxplot(boxplot: &BoxPlot, scene: &mut Scene, computed: &ComputedLayout) 
             .and_then(|c| c.get(i).map(|s| s.as_str()))
             .unwrap_or(&boxplot.color);
 
-        let q1 = percentile(&sorted, 25.0); // Q1
-        let q2 = percentile(&sorted, 50.0); // median
-        let q3 = percentile(&sorted, 75.0); // Q3
+        let Some(stats) = render_utils::box_stats(&sorted) else {
+            continue;
+        };
+        let (q1, q2, q3) = (stats.q1, stats.median, stats.q3);
         let iqr = q3 - q1;
-        let lower_whisker = sorted
-            .iter()
-            .cloned()
-            .filter(|v| *v >= q1 - 1.5 * iqr)
-            .fold(f64::INFINITY, f64::min);
-        let upper_whisker = sorted
-            .iter()
-            .cloned()
-            .filter(|v| *v <= q3 + 1.5 * iqr)
-            .fold(f64::NEG_INFINITY, f64::max);
+        let (lower_whisker, upper_whisker) = (stats.low, stats.high);
 
         let cat = i as f64 + 1.0;
         let w = boxplot.width / 2.0;
@@ -2840,6 +2832,31 @@ fn add_boxplot(boxplot: &BoxPlot, scene: &mut Scene, computed: &ComputedLayout) 
                     stroke: Color::from(color),
                     stroke_width: 1.0,
                     stroke_dasharray: None,
+                });
+            }
+        }
+
+        // Outliers as open circles, unless an overlay already draws every point.
+        if boxplot.show_outliers && boxplot.overlay.is_none() {
+            let stroke = if computed.bw_mode {
+                Color::from("#1a1a1a")
+            } else {
+                Color::from(color)
+            };
+            for &v in &stats.outliers {
+                let (cx, cy) = if boxplot.horizontal {
+                    (computed.map_x(v), computed.map_y(cat))
+                } else {
+                    (computed.map_x(cat), computed.map_y(v))
+                };
+                scene.add(Primitive::Circle {
+                    cx,
+                    cy,
+                    r: boxplot.outlier_size,
+                    fill: Color::None,
+                    fill_opacity: None,
+                    stroke: Some(stroke.clone()),
+                    stroke_width: Some(1.0),
                 });
             }
         }

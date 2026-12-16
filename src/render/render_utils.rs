@@ -909,6 +909,53 @@ pub fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[low] * (1.0 - weight) + sorted[high] * weight
 }
 
+/// Tukey box-plot statistics of one group.
+pub struct BoxStats {
+    pub q1: f64,
+    pub median: f64,
+    pub q3: f64,
+    /// Smallest value at or above `q1 - 1.5 * IQR` (the lower whisker end).
+    pub low: f64,
+    /// Largest value at or below `q3 + 1.5 * IQR` (the upper whisker end).
+    pub high: f64,
+    /// Values beyond the whiskers, in ascending order.
+    pub outliers: Vec<f64>,
+}
+
+/// Box statistics of `sorted` (ascending, finite), or `None` when it is empty.
+pub fn box_stats(sorted: &[f64]) -> Option<BoxStats> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let q1 = percentile(sorted, 25.0);
+    let median = percentile(sorted, 50.0);
+    let q3 = percentile(sorted, 75.0);
+    let iqr = q3 - q1;
+    let (lo_fence, hi_fence) = (q1 - 1.5 * iqr, q3 + 1.5 * iqr);
+    let inside = || {
+        sorted
+            .iter()
+            .copied()
+            .filter(|v| *v >= lo_fence && *v <= hi_fence)
+    };
+    // Q1 and Q3 lie between the data's min and max, so at least one value is inside.
+    let low = inside().fold(f64::INFINITY, f64::min);
+    let high = inside().fold(f64::NEG_INFINITY, f64::max);
+    let outliers = sorted
+        .iter()
+        .copied()
+        .filter(|v| *v < lo_fence || *v > hi_fence)
+        .collect();
+    Some(BoxStats {
+        q1,
+        median,
+        q3,
+        low,
+        high,
+        outliers,
+    })
+}
+
 /// Silverman's rule of thumb for automatic KDE bandwidth selection.
 /// h = 0.9 * A * n^(-1/5), where A = min(σ, IQR/1.34)
 ///

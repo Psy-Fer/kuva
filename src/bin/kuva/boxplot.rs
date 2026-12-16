@@ -54,6 +54,10 @@ pub struct BoxArgs {
     #[arg(long)]
     pub show_mean: bool,
 
+    /// Draw values beyond the whiskers as open circles.
+    #[arg(long)]
+    pub show_outliers: bool,
+
     #[command(flatten)]
     pub input: InputArgs,
 
@@ -101,6 +105,9 @@ pub fn run(args: BoxArgs) -> Result<(), String> {
         }
         if args.show_mean {
             plot = plot.with_show_mean(true);
+        }
+        if args.show_outliers {
+            plot = plot.with_show_outliers(true);
         }
         if args.horizontal {
             plot = plot.with_horizontal(true);
@@ -171,6 +178,9 @@ pub fn run(args: BoxArgs) -> Result<(), String> {
 
     if args.show_mean {
         plot = plot.with_show_mean(true);
+    }
+    if args.show_outliers {
+        plot = plot.with_show_outliers(true);
     }
     if args.horizontal {
         plot = plot.with_horizontal(true);

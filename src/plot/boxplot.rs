@@ -57,6 +57,10 @@ pub struct BoxPlot {
     pub notch_width: f64,
     /// Draw a diamond at the mean of each group; see [`BoxPlot::with_show_mean`].
     pub show_mean: bool,
+    /// Draw values beyond the whiskers as open circles; see [`BoxPlot::with_show_outliers`].
+    pub show_outliers: bool,
+    /// Radius of the outlier circles in pixels (default `3.0`).
+    pub outlier_size: f64,
 }
 
 /// A single group (one box) with a category label and raw values.
@@ -117,6 +121,8 @@ impl BoxPlot {
             notch_depth: 0.3,
             notch_width: 0.4,
             show_mean: false,
+            show_outliers: false,
+            outlier_size: 3.0,
         }
     }
 
@@ -291,6 +297,32 @@ impl BoxPlot {
     /// ```
     pub fn with_show_mean(mut self, show: bool) -> Self {
         self.show_mean = show;
+        self
+    }
+
+    /// Draw values beyond the whiskers (outside `Q1 - 1.5 IQR` to `Q3 + 1.5 IQR`) as
+    /// open circles in the box colour (default `false`).
+    ///
+    /// Nothing extra is drawn when a strip or swarm overlay is on, since the overlay
+    /// already shows every point. The axis range covers the outliers.
+    ///
+    /// ```rust,no_run
+    /// # use kuva::plot::BoxPlot;
+    /// let plot = BoxPlot::new()
+    ///     .with_group("A", vec![1.0, 2.0, 2.5, 3.0, 3.5, 30.0])
+    ///     .with_show_outliers(true);
+    /// ```
+    pub fn with_show_outliers(mut self, show: bool) -> Self {
+        self.show_outliers = show;
+        self
+    }
+
+    /// Radius of the outlier circles in pixels (default `3.0`). Values that aren't
+    /// positive and finite are ignored.
+    pub fn with_outlier_size(mut self, r: f64) -> Self {
+        if r.is_finite() && r > 0.0 {
+            self.outlier_size = r;
+        }
         self
     }
 }

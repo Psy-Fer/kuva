@@ -46,7 +46,18 @@ std::fs::write("boxplot.svg", svg).unwrap();
 | Lower whisker | Smallest value ≥ Q1 − 1.5×IQR |
 | Upper whisker | Largest value ≤ Q3 + 1.5×IQR |
 
-Values outside the whisker range are not drawn automatically — use an [overlay](#point-overlays) to show them. NaN and infinite values are left out of the statistics.
+Values outside the whisker range are not drawn unless you ask for them, with [outlier markers](#outliers) or a [point overlay](#point-overlays). NaN and infinite values are left out of the statistics. The value axis covers the whiskers, and also every value when outliers or an overlay are shown.
+
+### Outliers
+
+`.with_show_outliers(true)` draws each value beyond the whiskers (below `Q1 - 1.5 IQR` or above `Q3 + 1.5 IQR`) as an open circle in the box colour. `.with_outlier_size(r)` sets the circle radius in pixels (default `3.0`). With a strip or swarm overlay on, no extra circles are drawn, since the overlay already shows every point.
+
+```rust,no_run
+# use kuva::plot::BoxPlot;
+let plot = BoxPlot::new()
+    .with_group("A", vec![-4.0, 2.0, 2.5, 3.0, 3.0, 3.5, 4.0, 7.0, 30.0])
+    .with_show_outliers(true);
+```
 
 ### Mean marker
 
@@ -198,6 +209,8 @@ let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
 | `.with_overlay_size(r)` | Radius of overlay points in pixels (default `3.0`) |
 | `.with_horizontal(bool)` | Rotate chart: categories on Y-axis, values on X-axis (default `false`) |
 | `.with_show_mean(bool)` | Mark each group's mean with a diamond (default `false`) |
+| `.with_show_outliers(bool)` | Draw values beyond the whiskers as open circles (default `false`) |
+| `.with_outlier_size(r)` | Outlier circle radius in pixels (default `3.0`) |
 
 **See also:** [Violin Plot](./violin.md) for the full density shape, [Raincloud Plot](./raincloud.md) for box + density + points combined, [Strip Plot](./strip.md) for the raw points alone.
 
@@ -220,6 +233,7 @@ Box-and-whisker plot. Groups are taken from one column; values from another.
 | `--overlay-swarm` | off | Overlay individual points as a non-overlapping beeswarm |
 | `--horizontal` | off | Render groups on the Y-axis, values on the X-axis |
 | `--show-mean` | off | Mark each group's mean with a diamond |
+| `--show-outliers` | off | Draw values beyond the whiskers as open circles |
 | `--signif <A,B,P>` | — | Significance bracket between groups A and B with p-value P, labelled with stars by default. A and B are group labels, or `#i` for a zero-based group index; a non-numeric P is drawn verbatim. Repeatable; brackets stack above the data and the value axis grows to fit. See [Significance Brackets](../reference/significance.md) |
 | `--signif-format <STYLE>` | `stars` | Bracket label style: `stars` (`*`–`****`, `ns`), `p` (`p = 0.023`), or `both` |
 

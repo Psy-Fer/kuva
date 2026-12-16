@@ -498,13 +498,13 @@ fn points_inside_the_gap_are_marked_with_a_cross() {
 
 #[test]
 fn broken_axis_ends_are_rounded_per_segment() {
-    // The low group's whisker fence dips just below zero. Rounded with the
-    // whole axis's step of 100 the min would be -100, squashing data in 1..8
+    // The low group's lower whisker ends just below zero. Rounded with the
+    // whole axis's step of 100 the min would be -100, squashing data in -1..8
     // into the top of the lower segment.
     let boxes = || {
         vec![Plot::Box(
             kuva::plot::BoxPlot::new()
-                .with_group("A", vec![1.0, 2.0, 3.0, 4.0, 5.0])
+                .with_group("A", vec![-1.0, 2.0, 3.0, 4.0, 5.0])
                 .with_group("B", vec![560.0, 580.0, 600.0, 620.0, 640.0]),
         )]
     };

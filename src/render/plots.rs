@@ -768,14 +768,16 @@ impl Plot {
                     let mut data_max = f64::NEG_INFINITY;
                     for g in &bp.groups {
                         let vals = g.sorted_finite();
-                        if vals.is_empty() {
+                        let Some(stats) = render_utils::box_stats(&vals) else {
                             continue;
-                        }
-                        let q1 = render_utils::percentile(&vals, 25.0);
-                        let q3 = render_utils::percentile(&vals, 75.0);
-                        let iqr = q3 - q1;
-                        let lo = q1 - 1.5 * iqr;
-                        let hi = q3 + 1.5 * iqr;
+                        };
+                        // What is drawn: the whiskers, plus every value when outliers
+                        // or an overlay show the points beyond them.
+                        let (lo, hi) = if bp.show_outliers || bp.overlay.is_some() {
+                            (vals[0], vals[vals.len() - 1])
+                        } else {
+                            (stats.low, stats.high)
+                        };
                         data_min = data_min.min(lo);
                         data_max = data_max.max(hi);
                         // The mean can lie outside the fences when outliers pull it.

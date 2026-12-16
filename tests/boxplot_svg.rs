@@ -435,3 +435,99 @@ fn box_ignores_non_finite_values() {
     let only_nan = Plot::Box(BoxPlot::new().with_group("a", vec![f64::NAN]));
     assert_eq!(only_nan.bounds(), None);
 }
+
+/// `(cx, cy, r)` of the open circles (fill none) stroked in `stroke`.
+fn open_circles(svg: &str, stroke: &str) -> Vec<(f64, f64, f64)> {
+    svg.split("<circle ")
+        .skip(1)
+        .map(|c| c.split("/>").next().unwrap_or(""))
+        .filter(|c| c.contains("fill=\"none\"") && c.contains(&format!("stroke=\"{stroke}\"")))
+        .filter_map(|c| {
+            let attr = |n: &str| -> Option<f64> {
+                c.split(&format!("{n}=\""))
+                    .nth(1)?
+                    .split('"')
+                    .next()?
+                    .parse()
+                    .ok()
+            };
+            Some((attr("cx")?, attr("cy")?, attr("r")?))
+        })
+        .collect()
+}
+
+/// Set A: `with_show_outliers` draws the values beyond the fences as open circles
+/// and the axis range covers them.
+#[test]
+fn box_outliers_are_drawn_and_in_range() {
+    use kuva::render::layout::ComputedLayout;
+    // Q1 2.5, Q3 4, IQR 1.5, fences 0.25 to 6.25. Outliers -4, 7 and 30; 7 is
+    // inside a 3 x IQR fence, so it pins the 1.5 factor.
+    let values = vec![-4.0, 2.0, 2.5, 3.0, 3.0, 3.5, 4.0, 7.0, 30.0];
+    for horizontal in [false, true] {
+        let make = || {
+            BoxPlot::new()
+                .with_group("a", values.clone())
+                .with_color("#336699")
+                .with_horizontal(horizontal)
+        };
+        let plots = vec![Plot::Box(make().with_show_outliers(true))];
+        let layout = Layout::auto_from_plots(&plots);
+        let computed = ComputedLayout::from_layout(&layout);
+        let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
+        if !horizontal {
+            common::write_test_output("test_outputs/boxplot_outliers.svg", &svg).unwrap();
+        }
+        let mut circles = open_circles(&svg, "#336699");
+        assert_eq!(circles.len(), 3, "horizontal={horizontal}: {svg}");
+        circles.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut want: Vec<(f64, f64)> = [-4.0, 7.0, 30.0]
+            .iter()
+            .map(|&v| {
+                if horizontal {
+                    (computed.map_x(v), computed.map_y(1.0))
+                } else {
+                    (computed.map_x(1.0), computed.map_y(v))
+                }
+            })
+            .collect();
+        want.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        for ((cx, cy, r), (wx, wy)) in circles.iter().zip(&want) {
+            assert!(
+                (cx - wx).abs() < 0.02 && (cy - wy).abs() < 0.02,
+                "{cx},{cy} vs {wx},{wy}"
+            );
+            assert_eq!(*r, 3.0);
+        }
+
+        // Range: the whiskers (2 to 4) without outliers, all the data with them.
+        let axis = |b: BoxPlot| {
+            let (x, y) = Plot::Box(b).bounds().unwrap();
+            if horizontal {
+                x
+            } else {
+                y
+            }
+        };
+        assert_eq!(axis(make()), (2.0, 4.0));
+        assert_eq!(axis(make().with_show_outliers(true)), (-4.0, 30.0));
+        assert_eq!(
+            axis(make().with_strip(0.2)),
+            (-4.0, 30.0),
+            "an overlay shows them too"
+        );
+
+        // Off by default, and not doubled up with an overlay.
+        let plain = vec![Plot::Box(make())];
+        let svg = SvgBackend.render_scene(&render_multiple(
+            plain,
+            Layout::auto_from_plots(&[Plot::Box(make())]),
+        ));
+        assert!(open_circles(&svg, "#336699").is_empty());
+        let both = make().with_show_outliers(true).with_strip(0.2);
+        let plots = vec![Plot::Box(both)];
+        let layout = Layout::auto_from_plots(&plots);
+        let svg = SvgBackend.render_scene(&render_multiple(plots, layout));
+        assert!(open_circles(&svg, "#336699").is_empty());
+    }
+}

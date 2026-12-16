@@ -439,6 +439,32 @@ fn box_show_mean_flag() {
     assert_eq!((with - without) % 2, 0, "an edge and a fill per group");
 }
 
+/// Set A: `--show-outliers` draws open circles for values beyond the whiskers.
+#[test]
+fn box_show_outliers_flag() {
+    let run = |extra: &[&str]| {
+        let path = data("samples.tsv");
+        let mut args = vec![
+            "box",
+            &path,
+            "--group-col",
+            "group",
+            "--value-col",
+            "expression",
+        ];
+        args.extend_from_slice(extra);
+        let (stdout, stderr, code) = run_with_file(&args);
+        assert_eq!(code, 0, "{stderr}");
+        stdout
+    };
+    let open = |svg: &str| svg.matches("<circle").count();
+    let plain = run(&[]);
+    let with = run(&["--show-outliers"]);
+    assert_eq!(open(&plain), 0, "no circles by default");
+    assert!(with.contains("fill=\"none\""), "outlier circles are open");
+    assert!(open(&with) > 0, "samples.tsv has outliers");
+}
+
 #[test]
 fn test_violin_svg() {
     let (stdout, stderr, code) = run_with_file(&[
